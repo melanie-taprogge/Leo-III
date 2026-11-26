@@ -33,6 +33,7 @@ lazy val leo = (project in file("."))
     //resolvers += "Sonatype S01 OSS Snapshots" at "https://s01.oss.sonatype.org/content/repositories/snapshots",
     libraryDependencies += "io.github.leoprover" %% "scala-tptp-parser" % "1.7.5",
     libraryDependencies += "io.github.leoprover" %% "logic-embedding-runtime" % "2.0.0",
+    libraryDependencies += "com.fasterxml.jackson.core" % "jackson-databind" % "2.13.4.2" % Test,
     libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.20" % "test",
     
     nativeImageOptions += s"-H:ReflectionConfigurationFiles=${baseDirectory.value / "contrib" / "native-image-configs" / "reflect-config.json"}",

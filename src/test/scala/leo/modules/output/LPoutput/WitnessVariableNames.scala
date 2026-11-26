@@ -31,6 +31,9 @@ private[LPoutput] final case class WitnessVariableNames(names: Map[String, Strin
       })
     case LpTerm.Let((binder, binderType), value, body) =>
       LpTerm.Let(name(binder) -> ty(binderType), term(value), term(body))
+    // Tactic arguments can contain a structured selector inside an LP string.
+    case pattern: LpProofScript.RewritePattern =>
+      pattern.copy(LpTerm = term(pattern.LpTerm), hole = term(pattern.hole))
     case LpTerm.LpString(contents) => LpTerm.LpString(term(contents))
     case LpTerm.Obj(value) => LpTerm.Obj(term(value))
     case LpTerm.LpList(elements) => LpTerm.LpList(elements.map(term(_)))

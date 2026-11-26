@@ -76,6 +76,7 @@ object ClausificationEncoding {
 
   // Keep the rewrite backend available for checking-time comparisons.
   private val usePointwiseCnfGeneralization = true
+  // Production default; individual exports can select the tactic backend explicitly.
   private[LPoutput] val useReflectiveCnfBooleanBridges = true
 
   private val standaloneCnfBridgeNodeThreshold = 1500
@@ -119,6 +120,21 @@ object ClausificationEncoding {
                                       generalizations: Seq[CnfGeneralization],
                                       occupiedNames: Set[String])
 
+  /** Explicit choices for controlled exports. None at the caller preserves the
+    * production threshold policy; benchmark exports supply every choice.
+    */
+  final case class ReplayOptions(pointwiseGeneralization: Boolean = true,
+                                  standaloneGeneralization: Boolean = true,
+                                  standaloneBoolean: Boolean = true)
+
+  /** Counts describe the logical bridge, independently of its emitted layout.
+    * Pending variables are introduced only by the pointwise/reflection backends.
+    */
+  final case class BridgeInfo(name: Name, kind: String, ordinaryVariables: Int,
+                              pendingVariables: Int, standalone: Boolean) {
+    def variableCount: Int = ordinaryVariables + pendingVariables
+  }
+
   private sealed trait CnfReplayStep
   private final case class CnfTactic(script: LpProofScript) extends CnfReplayStep
 
@@ -126,9 +142,11 @@ object ClausificationEncoding {
   private final case class CnfBridge(name: Name,
                                      implication: LpTerm[Level.Obj],
                                      proof: LpProofScript.Body,
-                                     ordinaryParameters: Seq[LpTerm.Var[Level.Meta]]) extends CnfReplayStep
+                                     ordinaryParameters: Seq[LpTerm.Var[Level.Meta]],
+                                     kind: String, pendingVariables: Int) extends CnfReplayStep
 
-  final case class CnfEncoding(scripts: Seq[LpProofScript], auxiliaryLemmas: Seq[Stmt.Definition])
+  final case class CnfEncoding(scripts: Seq[LpProofScript], auxiliaryLemmas: Seq[Stmt.Definition],
+                                bridges: Seq[BridgeInfo])
 
   /** The current obligation is the clause body quantified over pendingVars, in that order.
     * Introduced ordinary variables are in scope; pending variables stay bound.
@@ -240,7 +258,9 @@ object ClausificationEncoding {
              sig: LpSig,
              useTypedIntroduction: Boolean = false,
              standaloneSubproofThreshold: Option[Int] = None,
-             enclosingNames: Set[String] = Set.empty): Either[String, CnfEncoding] = {
+             enclosingNames: Set[String] = Set.empty,
+             useReflectiveCnfBooleanBridges: Boolean = ClausificationEncoding.useReflectiveCnfBooleanBridges,
+             replayOptions: Option[ReplayOptions] = None): Either[String, CnfEncoding] = {
     // Validate and translate the segment, retaining the recorded endpoints.
     val ctx = initCnfContext(step, parentProofs, sig, enclosingNames) match {
       case Right(value) => value
@@ -261,13 +281,15 @@ object ClausificationEncoding {
     val generalizations = ctx.generalizations.reverseIterator
     while (generalizations.hasNext) {
       val generalization = generalizations.next()
-      val afterBoolean = encCnfBooleanBlock(ctx, stage, generalization.after, sig, useTypedIntroduction) match {
+      val afterBoolean = encCnfBooleanBlock(ctx, stage, generalization.after, sig, useTypedIntroduction,
+        useReflectiveCnfBooleanBridges) match {
         case Right(value) => value
         case Left(reason) =>
           Out.lp_debug_info(reason)
           return Left(reason)
       }
-      stage = encCnfGeneralization(ctx, afterBoolean, generalization, sig, useTypedIntroduction) match {
+      stage = encCnfGeneralization(ctx, afterBoolean, generalization, sig, useTypedIntroduction,
+        replayOptions.fold(usePointwiseCnfGeneralization)(_.pointwiseGeneralization)) match {
         case Right(value) => value
         case Left(reason) =>
           Out.lp_debug_info(reason)
@@ -276,7 +298,8 @@ object ClausificationEncoding {
     }
 
     // Recover the original formula and close with its resolved proof.
-    val parentStage = encCnfBooleanBlock(ctx, stage, ctx.encParent, sig, useTypedIntroduction) match {
+    val parentStage = encCnfBooleanBlock(ctx, stage, ctx.encParent, sig, useTypedIntroduction,
+      useReflectiveCnfBooleanBridges) match {
       case Right(value) => value
       case Left(reason) =>
         Out.lp_debug_info(reason)
@@ -295,15 +318,22 @@ object ClausificationEncoding {
       val bridges = parentStage.replay.collect { case bridge: CnfBridge => bridge }
       bridges.size >= threshold || cnfBridgeNodeThresholdReached(bridges)
     }
+    def emitStandalone(bridge: CnfBridge): Boolean = replayOptions.fold(standalone) { options =>
+      if (bridge.kind == "boolean") options.standaloneBoolean else options.standaloneGeneralization
+    }
+    val bridgeInfo = parentStage.replay.collect { case bridge: CnfBridge =>
+      BridgeInfo(bridge.name, bridge.kind, bridge.ordinaryParameters.size,
+        bridge.pendingVariables, emitStandalone(bridge))
+    }
     val auxiliaryLemmas = Vector.newBuilder[Stmt.Definition]
     val scripts = parentStage.replay.flatMap {
       case CnfTactic(script) => Seq(script)
-      case bridge: CnfBridge if standalone =>
+      case bridge: CnfBridge if emitStandalone(bridge) =>
         auxiliaryLemmas += standaloneCnfBridge(bridge, useTypedIntroduction, sig)
         Seq(cnfBridgeRefinement(bridge.name, bridge.ordinaryParameters))
       case bridge: CnfBridge => localCnfBridgeScripts(bridge)
     }
-    Right(CnfEncoding(scripts ++ closing, auxiliaryLemmas.result()))
+    Right(CnfEncoding(scripts ++ closing, auxiliaryLemmas.result(), bridgeInfo))
   }
 
   /** Count the bridge implications together, stopping once the budget is met. */
@@ -458,7 +488,8 @@ object ClausificationEncoding {
                                  stage: CnfStage,
                                  earlierClause: lpClauseInst,
                                  sig: LpSig,
-                                 useTypedIntroduction: Boolean): Either[String, CnfStage] = {
+                                 useTypedIntroduction: Boolean,
+                                 useReflectiveCnfBooleanBridges: Boolean): Either[String, CnfStage] = {
     if (earlierClause.term == stage.clause.term) {
       Out.lp_debug_info(s"CNF step ${ctx.step.id}: Boolean block has identical endpoints; no bridge needed")
       return Right(stage.copy(clause = earlierClause))
@@ -486,7 +517,8 @@ object ClausificationEncoding {
     } else {
       // Alternatively construct a proof relying on tactic applications
       // build the pattern for the tactic applications
-      val hole = lpTermBuilder.localObj(Name("x"))
+      // Use a distinct selector name so a quantified x does not capture the hole.
+      val hole = lpTermBuilder.localObj(Name("booleanBody"))
       val bodyPattern = RewritePattern(lpTermBuilder.forall(pendingBinders, hole), hole, searchInside = true)
       val leftPattern = PatternBuilder.embedPatternInImp(bodyPattern, Side.Left)
       val rightPattern = PatternBuilder.embedPatternInImp(bodyPattern, Side.Right)
@@ -496,7 +528,7 @@ object ClausificationEncoding {
     }
     val proof: LpProofScript.Body = proofSteps.map(Left(_))
     val bridge = CnfBridge(bridgeName, LogicConst.Imp(before, after), proof,
-      cnfBridgeParameters(ctx, stage, earlierClause, stage.clause))
+      cnfBridgeParameters(ctx, stage, earlierClause, stage.clause), "boolean", stage.pendingVars.size)
     Out.lp_debug_info(s"CNF step ${ctx.step.id}: Boolean bridge ${bridgeName.value}, pending variables ${stage.pendingVars.map(_._1)}")
     Out.lp_debug_info(s"CNF Boolean block script:\n${localCnfBridgeScripts(bridge).map(Renderer.proof(_, RenderOptions(), sig)).mkString("\n")}")
     Right(stage.copy(clause = earlierClause, replay = stage.replay :+ bridge))
@@ -510,7 +542,8 @@ object ClausificationEncoding {
                                    stage: CnfStage,
                                    generalization: CnfGeneralization,
                                    sig: LpSig,
-                                   useTypedIntroduction: Boolean): Either[String, CnfStage] = {
+                                   useTypedIntroduction: Boolean,
+                                   pointwiseGeneralization: Boolean): Either[String, CnfStage] = {
     // The preceding Boolean block must have recovered this event's exact after-state.
     if (stage.clause.term != generalization.after.term)
       return Left(s"CNF step ${ctx.step.id}: current body does not match the recorded generalization after-state")
@@ -521,7 +554,7 @@ object ClausificationEncoding {
       if (!stage.pendingVars.lastOption.contains(generalization.info.corrChildVar))
         return Left(s"CNF step ${ctx.step.id}: generalization requires the recorded non-vacuous variable innermost in the pending prefix")
 
-      val planned: Either[String, CnfGeneralizationPlan] = if (usePointwiseCnfGeneralization) {
+      val planned: Either[String, CnfGeneralizationPlan] = if (pointwiseGeneralization) {
         planCnfPointwiseGeneralization(ctx, generalization).map { plan =>
           Out.lp_debug_info(s"CNF step ${ctx.step.id}: planned ${plan.crossings.size} pointwise crossing(s) for variable ${generalization.info.corrChildVar._1}")
           plan
@@ -888,7 +921,8 @@ object ClausificationEncoding {
         Seq(assumeHypothesis) ++ introduction :+ Refine(proof)
     }
     val bridge = CnfBridge(bridgeName, LogicConst.Imp(antecedent, consequent), bridgeBody.map(Left(_)),
-      cnfBridgeParameters(ctx, stage, generalization.before, generalization.after))
+      cnfBridgeParameters(ctx, stage, generalization.before, generalization.after),
+      "generalization", stage.pendingVars.size)
     Out.lp_debug_info(s"CNF step ${ctx.step.id}: generalization bridge ${bridgeName.value}, remaining pending variables ${stage.pendingVars.dropRight(1).map(_._1)}")
     Out.lp_debug_info(s"CNF generalization bridge script:\n${localCnfBridgeScripts(bridge).map(Renderer.proof(_, RenderOptions(), sig)).mkString("\n")}")
     bridge

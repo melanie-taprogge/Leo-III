@@ -101,7 +101,8 @@ object LPoutput {
                                     body: LpProofScript.Body,
                                     comment: LpProofScript.Comment,
                                     admittedWholesale: Boolean,
-                                    auxiliaryLemmas: Seq[Stmt.Definition] = Seq.empty) {
+                                    auxiliaryLemmas: Seq[Stmt.Definition] = Seq.empty,
+                                    cnfBridges: Seq[ClausificationEncoding.BridgeInfo] = Seq.empty) {
     /** Number of clause term variables, excluding binders inside formulas. */
     def variableCount: Int = source.cl.implicitlyBound.size
   }
@@ -344,7 +345,9 @@ object LPoutput {
               proofReferences: ProofReferences = ProofReferences(),
               useTypedIntroduction: Boolean = false,
               standaloneSubproofThreshold: Option[Int] = None,
-              enclosingNames: Set[String] = Set.empty): (Option[EncodedProofStep], lpProofStepInfo) = {
+              enclosingNames: Set[String] = Set.empty,
+              useReflectiveCnfBooleanBridges: Boolean = ClausificationEncoding.useReflectiveCnfBooleanBridges,
+              cnfReplayOptions: Option[ClausificationEncoding.ReplayOptions] = None): (Option[EncodedProofStep], lpProofStepInfo) = {
 
     skolemDefinitionName(cl, sig.orig) match {
       case Some(name) =>
@@ -388,10 +391,10 @@ object LPoutput {
           val support = if (cl.furtherInfo.cnfInfo.addInfoQuants.isEmpty) carryTypes else monomorphicReplay
           replayWith(support) {
             encCnf(cl, parentProofs, sig, useTypedIntroduction, standaloneSubproofThreshold,
-              namesInScope) match {
+              namesInScope, useReflectiveCnfBooleanBridges, cnfReplayOptions) match {
               case Right(encoding) =>
                 val result = toProofStepOld(cl, encStep, rule.name, Left(encoding.scripts), None)
-                (result.map(_.copy(auxiliaryLemmas = encoding.auxiliaryLemmas)), outputInfo)
+                (result.map(_.copy(auxiliaryLemmas = encoding.auxiliaryLemmas, cnfBridges = encoding.bridges)), outputInfo)
               case Left(reason) =>
                 (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
             }
