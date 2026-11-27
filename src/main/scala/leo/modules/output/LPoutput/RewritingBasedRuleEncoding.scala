@@ -40,6 +40,7 @@ object RewritingBasedRuleEncoding {
                                                 shiftedRule: Clause,
                                                 instantiatedRule: RawClause,
                                                 termSubst: Seq[UniTermSubst],
+                                                origTypeSubst: Subst,
                                                 binderDependentVars: Seq[(Int, Type)],
                                                 occurrence: RewriteOccurrence,
                                                 binderDepth: Int)
@@ -48,6 +49,7 @@ object RewritingBasedRuleEncoding {
                                             shiftedRule: Clause,
                                             instantiatedRule: RawClause,
                                             termSubst: Seq[UniTermSubst],
+                                            origTypeSubst: Subst,
                                             residualRuleVars: Seq[(Int, Type)],
                                             binderDependentVars: Seq[(Int, Type)],
                                             occurrence: RewriteOccurrence)
@@ -96,9 +98,11 @@ object RewritingBasedRuleEncoding {
     def instantiateRewriteRuleUse(use: AddInfoRewrite, rewrittenParent: Clause): Either[String, InstantiatedRewriteRuleUse] = {
       use.occurrence match {
         case None => Left("RW: Rewrite occurrence position not recorded")
-        case Some(_) if use.origTypeSubst != Subst.id => Left("RW: Rewrite-rule type substitution not encoded")
         case Some(occurrence) =>
-          val shiftedRule = shiftPast(Seq(use.rewriteRule), Seq(rewrittenParent)).head
+          // The ATP's ground table uses exact terms without shifting. Its
+          // non-ground table shifts both namespaces before recording the match.
+          val shiftedRule = if (use.rewriteRule.implicitlyBound.isEmpty) use.rewriteRule
+            else shiftPast(Seq(use.rewriteRule), Seq(rewrittenParent)).head
           // Leo lifts the matching template once more for every enclosing object binder. We need to likewise lift our indices
           // to match the recorded substitutions
           val binderDepth = occurrence.position.seq.count(_ == -1)
@@ -137,7 +141,10 @@ object RewritingBasedRuleEncoding {
             } else RawNonEqLiteral(left, lit.polarity)
           })
           SubstitutionEncoding.trackTermSubstitution(outerSubst, use.origTypeSubst, shiftedRule.implicitlyBound
-          ).map(termSubst => InstantiatedRewriteRuleUse(use.rewriteRuleParentId, shiftedRule, instantiatedRule, termSubst, binderDependent.result(), occurrence, binderDepth))
+          ).map(termSubst => InstantiatedRewriteRuleUse(use.rewriteRuleParentId, shiftedRule, instantiatedRule, termSubst,
+            use.origTypeSubst, binderDependent.result().map { case (index, ty) =>
+              index -> ty.substitute(use.origTypeSubst)
+            }, occurrence, binderDepth))
       }
     }
 
@@ -156,7 +163,7 @@ object RewritingBasedRuleEncoding {
       val residualRuleVars = alignedRule.implicitlyBound.filterNot { case (index, _) =>
         currentVarIndices.contains(index)
       }
-      PreparedRewriteRuleUse(use.rewriteRuleParentId, use.shiftedRule, alignedRule, use.termSubst, residualRuleVars, use.binderDependentVars, use.occurrence
+      PreparedRewriteRuleUse(use.rewriteRuleParentId, use.shiftedRule, alignedRule, use.termSubst, use.origTypeSubst, residualRuleVars, use.binderDependentVars, use.occurrence
       )
     }
 
@@ -466,26 +473,34 @@ object RewriteSimpEncoding {
                                                   sharedVarMap: Map[Int, String],
                                                   state0: RewriteState,
                                                   typeVars: TypeVariableContext): (RewriteState, LpTerm[Level.Obj]) = {
-    // Fix source type parameters before either reusing the rule or instantiating
-    // its term parameters. Resolve missing scopes directly in the replay context.
-    val typeArgs = rewriteUse.shiftedRule.typeVars.reverse.map { scope =>
-      Arg.ExplicitTypeArg[Level.Obj](typeVars.resolve(scope))
+    // The matcher refers to the shifted rule's source scopes. Resolve its
+    // recorded instances first, then translate those target types in the shared
+    // replay context; only unconstrained, disappearing types fall back to iota.
+    val typeInstances = SubstitutionEncoding.resolveTypeInstances(
+      rewriteUse.shiftedRule.typeVars.reverse, rewriteUse.origTypeSubst)
+    val typeArgs = typeInstances.map { case (_, instance) =>
+      Arg.ExplicitTypeArg[Level.Obj](TypeEncoding.type2LP(instance, typeVars))
     }
     val typedSource = if (typeArgs.isEmpty) sourceBeforeEq else LpTerm.App(sourceBeforeEq, typeArgs)
 
     // Reuse the proof when its term binders and unreduced rule form already agree.
-    val unchangedRule = rewriteUse.termSubst.isEmpty && // no substitution needs to be applied
+    val unchangedRule = rewriteUse.origTypeSubst == Subst.id && rewriteUse.termSubst.isEmpty && // no substitution needs to be applied
       rewriteUse.shiftedRule.implicitlyBound.forall { case (index, _) => sharedVarMap.contains(index) } && // Condition under which we may encode the step with the sharedVarMap
       RawClauseEncoding.clause2Lp(RawClause(rewriteUse.shiftedRule), sharedVarMap, typeVars = typeVars).asMl == encRewriteRule.asMl // The encoded rules are the same (this is not the case if we need eta expansion)
     if (unchangedRule) return (state0, typedSource)
 
     // Otherwise, prove the required form
-    val stepPrefix = if (rewriteUse.termSubst.nonEmpty) "RewriteInstantiation" else "RewriteRuleForm"
+    val stepPrefix = if (rewriteUse.origTypeSubst != Subst.id || rewriteUse.termSubst.nonEmpty) "RewriteInstantiation" else "RewriteRuleForm"
     val stepName = Name(s"${stepPrefix}_${state0.rewriteRuleProofCounter}")
     val availableVars = (currentVars ++ rewriteUse.residualRuleVars).distinct
-    // typedSource already has its type arguments. Apply only term arguments,
-    // using the shifted variable scopes recorded by the matcher.
-    val instantiatedSource = SubstitutionEncoding.instantiateTermParameters(rewriteUse.shiftedRule.implicitlyBound, availableVars, rewriteUse.termSubst, sharedVarMap, typedSource, typeVars)
+    // typedSource already has its type arguments. Its dependent term parameters
+    // must now be described at those same instances, especially when the shared
+    // helper supplies a witness. Recorded term RHSs are already target-typed.
+    val specializedParameters = rewriteUse.shiftedRule.implicitlyBound.map { case (index, ty) =>
+      index -> ty.substitute(rewriteUse.origTypeSubst)
+    }
+    val instantiatedSource = SubstitutionEncoding.instantiateTermParameters(
+      specializedParameters, availableVars, rewriteUse.termSubst, sharedVarMap, typedSource, typeVars)
     val residualBinders = rewriteUse.residualRuleVars.map { case (index, ty) =>
       var2Lp(index, ty, sharedVarMap, typeVars)
     }

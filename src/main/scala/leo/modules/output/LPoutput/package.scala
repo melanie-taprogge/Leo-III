@@ -806,15 +806,18 @@ package object LPoutput {
     resultBindingMap
   }
 
-  /** Shift clause variable indices past those used by the enclosing clauses.
-    * The returned clauses can share a proof context with the enclosing clauses
-    * without their implicitly bound variables referring to the same indices.
+  /** Shift term and type variable indices past those of the enclosing clauses.
+    * Each namespace has its own offset: the returned clauses can share a proof
+    * context without identifying parameters that belong to different clauses.
     */
   def shiftPast(clauses: Seq[Clause], enclosingClauses: Seq[Clause]): Seq[Clause] = {
-    val offset = enclosingClauses.foldLeft(0) { case (currentMax, clause) =>
+    val termOffset = enclosingClauses.foldLeft(0) { case (currentMax, clause) =>
       math.max(currentMax, Clause.maxImplicitlyBound(clause))
     }
-    clauses.map(_.substitute(Subst.shift(offset)))
+    val typeOffset = enclosingClauses.foldLeft(0) { case (currentMax, clause) =>
+      math.max(currentMax, Clause.maxTypeVar(clause))
+    }
+    clauses.map(_.substitute(Subst.shift(termOffset), Subst.shift(typeOffset)))
   }
 
   def shiftClause (cls: Seq[Clause]) = {
