@@ -255,7 +255,10 @@ object TermEncoding {
 
   //todo: handle replacing unknown Vars differently... -> have a step that both does that and adjusts the numbers of the remaining variables -> check how this is done in Leo
   @inline def bVarGen(bVars: Map[Int, String], ty: Type, replaceUnknownVars: Boolean)={
-    if (replaceUnknownVars && bVars.nonEmpty) (intToName(bVars.map(_._1).max), ty) else (intToName(bVars.size), ty)
+    val candidate = if (replaceUnknownVars && bVars.nonEmpty) intToName(bVars.keysIterator.max) else intToName(bVars.size)
+    // Filtered clause maps retain their original names, so their size or largest
+    // index no longer guarantees that the preferred binder name is unoccupied.
+    (LpSig.freshIfNeeded(candidate, bVars.valuesIterator.toSet), ty)
   }
 
   /**
