@@ -374,7 +374,7 @@ object DetUniSimpEncoding {
     *     to derive the child clause from the original parent clause.
     *
     * Limitations / Notes:
-    *   - Type unification is currently not encoded.
+    *   - Actual type substitutions remain guarded.
     *   - Unencoded procedures are treated as assumptions.
     *   - Decomposition operates on βη-normalized literals;
     *     normalization effects may introduce abstractions.
@@ -403,16 +403,18 @@ object DetUniSimpEncoding {
     // reconstruct the necessary additional info based on the tagged literals:
     val DetUniReconstruction(deleteIdx,permutation) = reconstruct(taggedLits,parent.cl.lits.length)
 
-    if (subst.encSubst.typeSubsts.nonEmpty) return NotEncodable(s"type substitution not encoded")
+    if (subst.origTypeSubst != Subst.id || subst.encSubst.typeSubsts.nonEmpty)
+      return NotEncodable("type substitution not encoded")
 
     ////////////////////////////
     // 0) Assume free variables
-    val (assumeStep) = encAssumeStep(childVarNames)
+    val assumeStep = encClauseVariableIntroduction(
+      encChild, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
 
-    // initial state
-    val appliedParent = LpTerm.App(parentNameLpEnc, childVarNames.map(varName => Arg.Explicit[Level.Obj](LpTerm.Var(varName, None))))
-    val parntLits = encParent.lits
-    val initState = DetUniStage(appliedParent,assumeStep.toVector,parntLits, (0 until (encParent.lits.length)).map(i => i -> i).toMap)
+    // The next stage supplies the parent's type and term arguments together.
+    // Keep its declaration reference here instead of applying child term names.
+    val initState = DetUniStage(parentNameLpEnc, assumeStep.toVector, encParent.lits,
+      (0 until encParent.lits.length).map(i => i -> i).toMap)
 
     Out.lp_debug_info(s"initial state")
     Out.lp_debug_info(s"proof so far: ${initState.scripts.map(scr => Renderer.proof(scr, ro, sig))}")
@@ -463,7 +465,7 @@ object DetUniSimpEncoding {
       case StageResult.Fail(reason) => return NotEncodable(reason)
     }
 
-    val decompStage: DetUniStage = verifyDecomp(decompInfo, etaExpandedStage, child.cl.lits, sig) match {
+    val decompStage: DetUniStage = verifyDecomp(decompInfo, etaExpandedStage, child.cl.lits, sig, typeVars) match {
       case StageResult.Ok(stage) => stage
       case StageResult.Fail(reason) => return NotEncodable(reason)
     }
@@ -488,28 +490,27 @@ object DetUniSimpEncoding {
     * @return
     */
   def reconstructSubstParentUniDetSubst(subst: AddInfoUniWithSubst, ctxt: EncUniCtx, parentCl: Clause): Option[Seq[lpLiteralInst]]= {
-    reconstructSubstParent(subst.origTermSubst, subst.origTypeSubst, subst.literalTransformations, ctxt, parentCl)
+    // Literal.substitute already normalizes Boolean equalities when rebuilding
+    // them. Replay only ordering flips here; the proof still uses all metadata.
+    val flipsOnly = subst.literalTransformations.copy(normalizedEq = Seq.empty)
+    reconstructSubstParent(subst.origTermSubst, subst.origTypeSubst, flipsOnly, ctxt, parentCl)
   }
 
   private def verifyDetUniSubstStep(previousStage: DetUniStage, subst: AddInfoUniWithSubst, ctxt: EncUniCtx, childCl: Clause, parentCl: Clause): StageResult = {
-    if (subst.encSubst.termSubsts.nonEmpty) {
-      Out.lp_debug_info(s"needs to apply substitution(s)")
-
-      // encoding of additional information regarding the unification rule application
-      val (termSubst, litTransf) = (subst.encSubst.termSubsts,subst.literalTransformations)
-
-      val normalSubstParent: Seq[lpLiteralInst] = reconstructSubstParentUniDetSubst(subst, ctxt, parentCl) match {
-        case Some(res) => res
-        case None => return StageResult.Fail(s"Trying to encode substitution substep, error when reconstructing substituted parent")
-      }
-
-      val nameHaveSubstStep = Name("Subst")
-      val (newStepName, substSubstep) = encodeSubstitutionSubstep(nameHaveSubstStep,ctxt,termSubst,litTransf,normalSubstParent,childCl,parentCl,previousStage.parent2currentIdx.withDefault(identity))
-
-      StageResult.Ok(DetUniStage(newStepName,previousStage.scripts ++ substSubstep,normalSubstParent,previousStage.parent2currentIdx))
-    } else {
-      StageResult.Ok(previousStage)
+    // Even without a recorded binding, deletion can make a parent parameter
+    // disappear. Reconstruct in the child's context and instantiate its proof
+    // through the shared helper so both use the same types and witnesses.
+    val normalSubstParent = reconstructSubstParentUniDetSubst(subst, ctxt, parentCl) match {
+      case Some(res) => res
+      case None => return StageResult.Fail("Trying to encode substitution substep, error when reconstructing substituted parent")
     }
+
+    val (newStepName, substSubstep) = encodeSubstitutionSubstep(
+      Name("Subst"), ctxt, subst.encSubst.termSubsts, subst.literalTransformations,
+      normalSubstParent, childCl, parentCl, previousStage.parent2currentIdx.withDefault(identity))
+
+    StageResult.Ok(previousStage.copy(curName = newStepName,
+      scripts = previousStage.scripts ++ substSubstep, clauseLits = normalSubstParent))
   }
 
   // Helpers for Permutation steps
@@ -653,13 +654,14 @@ object DetUniSimpEncoding {
     * Decomp_single), using transform theorem if necessary.
     *
     * Current limitations:
-    *   - Polymorphic types are not handled
-    *   - Eta expansions are not handled
+    *   - Type schemes and the safe type encoder's unsupported types remain guarded.
+    *   - Functional literals use the preceding eta-expansion stage.
     *
     * Preconditions / Encoding Invariants:
     *   - The decomposed literal must have the shape ¬(f(args…) = f(args…))
     */
-  private def verifyDecomp(decompInfo: Vector[DecompInfo], currentStage: DetUniStage, goalLits: Seq[Literal], sig: LpSig): StageResult = {
+  private def verifyDecomp(decompInfo: Vector[DecompInfo], currentStage: DetUniStage, goalLits: Seq[Literal], sig: LpSig,
+                           typeVars: TypeVariableContext): StageResult = {
 
     Out.lp_debug_info(s"Needs verification of decomposition")
 
@@ -695,8 +697,16 @@ object DetUniSimpEncoding {
         def buildApplicationTask(binders: Seq[LpTerm.Var[Level.Obj]], leftBody: LpTerm[Level.Obj], rightBody: LpTerm[Level.Obj]): Either[String, DecompTask] = {
           val (f0, args0) = flattenAppSpine(leftBody)
           val (f1, args1) = flattenAppSpine(rightBody)
-          if (args0.nonEmpty && args1.nonEmpty && f0 == f1) {
-            val (hdTy, relevantArgs0, relevantArgs1) = (mapping.hdTy, removeLeadingTypeArgs(args0), removeLeadingTypeArgs(args1))
+          val relevantArgs0 = removeLeadingTypeArgs(args0)
+          val relevantArgs1 = removeLeadingTypeArgs(args1)
+          // Decomp peels off term arguments. Type arguments belong to the shared
+          // function: decomposing f TA x and f TA y must use f TA as its head.
+          val typeArgs0 = args0.take(args0.length - relevantArgs0.length)
+          val typeArgs1 = args1.take(args1.length - relevantArgs1.length)
+          val head0 = if (typeArgs0.isEmpty) f0 else LpTerm.App(f0, typeArgs0)
+          val head1 = if (typeArgs1.isEmpty) f1 else LpTerm.App(f1, typeArgs1)
+          if (relevantArgs0.nonEmpty && relevantArgs1.nonEmpty && head0 == head1) {
+            val hdTy = mapping.hdTy
             // ensure that the number of arguemtns is appropriate
             val n = relevantArgs0.length
             if (n != relevantArgs1.length) Left("Error in encoding of DetUniSimp: decomp but different number of arguments")
@@ -714,7 +724,7 @@ object DetUniSimpEncoding {
                 if (residualTy.isFunType)
                   Left(s"DetUniSimp: needs Eta expansion")
                 else {
-                  safeEncTypes(hdTy.funParamTypesWithResultType) match {
+                  safeEncTypes(hdTy.funParamTypesWithResultType, typeVars) match {
                     case Left(NotEncodable(err)) => Left(err)
                     case Right(fullTypeSpine) =>
                       // Iterative construction of the necessary rule instances
@@ -737,7 +747,7 @@ object DetUniSimpEncoding {
                           Out.lp_debug_info(s"applying to: \n${rawReplacement.map(l => Renderer.termP(l.term,RenderOptions(),0,sig)).mkString("\n")}")
                           applyLiteralTransformations(rawReplacement, localLitTransf) match {
                             case Some(replacement) =>
-                              Right(DecompTask(mapping, idxInParent, litInParent, replacement, binders, f0, lhsArgs, rhsArgs, fullTypeSpine))
+                              Right(DecompTask(mapping, idxInParent, litInParent, replacement, binders, head0, lhsArgs, rhsArgs, fullTypeSpine))
                             case None =>
                               Left("Error in DetUniSimp Encoding: could not apply literal transformations after decomp")
                           }

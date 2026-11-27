@@ -122,7 +122,7 @@ object TypeEncoding {
   /** Helper for Decomp steps:
     * safe encoder of types that does not throw on poly types but just regurns a Not encodable mesage
     */
-  def safeEncTy(ty: Type): Either[NotEncodable, OlMonoType] = {
+  def safeEncTy(ty: Type, typeVars: TypeVariableContext = TypeVariableContext.unrestricted): Either[NotEncodable, OlMonoType] = {
     ty match {
       case ComposedType(_, _) =>
         Left(NotEncodable("Error: trying to encode ComposedType"))
@@ -130,16 +130,16 @@ object TypeEncoding {
         Left(NotEncodable("Error: trying to encode ProductType"))
       case PolyType(_) =>
         Left(NotEncodable("Error: trying to encode quantified Type"))
-      case _ => Right(type2LP(ty))
+      case _ => Right(type2LP(ty, typeVars))
     }
   }
 
-  def safeEncTypes(tys: Seq[Type]): Either[NotEncodable, Vector[OlMonoType]] = {
+  def safeEncTypes(tys: Seq[Type], typeVars: TypeVariableContext = TypeVariableContext.unrestricted): Either[NotEncodable, Vector[OlMonoType]] = {
     tys.foldLeft[Either[NotEncodable, Vector[OlMonoType]]](Right(Vector.empty)) {
       case (Left(err), _) => Left(err)
       // else, continue
       case (Right(acc), nextTy) =>
-        safeEncTy(nextTy) match {
+        safeEncTy(nextTy, typeVars) match {
           case Left(error) => Left(error)
           case Right(encTy) => Right(acc :+ encTy)
         }
