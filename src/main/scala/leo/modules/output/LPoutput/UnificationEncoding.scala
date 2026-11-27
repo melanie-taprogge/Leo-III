@@ -264,7 +264,10 @@ object UnificationEncoding {
     // first, encode the new literals
     val newLits = sortedInsertLits.foldLeft(encUniClause) {
       case (acc, newUniLit) =>
-        val encNewLit = lit2Lp(newUniLit.literal, childVarMap, surpressReduction = true, replaceUnknownVars = true, typeVars = typeVars)
+        // These constraints are removed as whole literals, so no recorded subterm
+        // position depends on their original shape. Normalize their terms here
+        // so eta-equivalent sides can be recognized as a trivial inequality.
+        val encNewLit = lit2Lp(newUniLit.literal, childVarMap, surpressReduction = false, replaceUnknownVars = true, typeVars = typeVars)
         Out.lp_debug_info(s"- at position ${newUniLit.position}: ($encNewLit)")
         // we assume that the sequence of literals passed here do not contain the
         acc.patch(newUniLit.position, Seq(encNewLit), 0)
