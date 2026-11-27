@@ -1187,7 +1187,7 @@ object PreUniVerification {
     *   - The encoding is structural: unsupported PreUni modes should fail
     *     through the reconstruction and deletion-shape checks rather than
     *     through a mode-name whitelist.
-    *   - Type unification is not encoded.
+    *   - Recorded type substitutions specialize the parent proof before term arguments.
     *   - Residual flex-flex literals are not encoded here; if PreUni produces
     *     new flex-flex constraints, the reconstructed post-deletion parent may
     *     not have the same literal shape as the child.
@@ -1208,11 +1208,7 @@ object PreUniVerification {
     val mode = addInfoUniRule._1
     Out.lp_debug_info(s"Encoding instance of PreUni, mode: ${if (mode.nonEmpty) mode else "<unset>"}")
 
-    val UnificationEncoding.UniCtx(termSubst, typeSubst, deletedUniLits, litTransf) = UnificationEncoding.initUniCtxt(addInfoUni)
-
-    if (typeSubst.nonEmpty) {
-      return NotEncodable("LP encoding of type unification not encoded yet")
-    }
+    val UnificationEncoding.UniCtx(termSubst, _, deletedUniLits, litTransf) = UnificationEncoding.initUniCtxt(addInfoUni)
 //    if (termSubst.isEmpty) {
 //      return NotEncodable("no term unifications to encode")
 //    }
@@ -1264,8 +1260,11 @@ object PreUniVerification {
     val nameHaveSubstStep = Name("Substitution")
     // Justify transformations on both surviving and deleted literals before using
     // the instantiated parent proof. Their positions are already parent positions.
+    // Use the same raw type substitution as the reconstruction above. The shared
+    // helper specializes source parameter types while retaining target-typed RHSs.
     val (substStepName, substStep) =
-      encodeSubstitutionSubstep(nameHaveSubstStep, ctxt, termSubst, allLitTransf, normalizedSubstParent, child.cl, parent.cl)
+      encodeSubstitutionSubstep(nameHaveSubstStep, ctxt, termSubst, allLitTransf,
+        normalizedSubstParent, child.cl, parent.cl, typeSubst = addInfoUni.origTypeSubst)
 
     ////////////////////////////
     // 2) Constraint-elimination subproof
