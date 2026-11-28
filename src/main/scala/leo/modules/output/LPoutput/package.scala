@@ -7,7 +7,7 @@ import leo.datastructures.{Clause, Literal, Position, Signature, Subst, Term, Ty
 import leo.modules.HOLSignature._
 import leo.modules.output.LPoutput.OldLpDatastructures.Encodings.{term2LP, type2LP}
 import leo.modules.output.LPoutput.LPoutput.abbreviationSignatureFile
-import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, Level, LpSig, LpTerm, LpType, Name, OlMonoType, Prefix, QName, lpTermBuilder}
+import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, Level, LpProofScript, LpSig, LpTerm, LpType, Name, OlMonoType, Prefix, QName, lpLiteralInst, lpTermBuilder, nAry}
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures.{PrettyConfig, lpAnd, lpChoice, lpConstantTerm, lpDeclaration, lpDefinition, lpElWitness, lpEq, lpFunctionApp, lpHave, lpImp, lpInEq, lpLambdaTerm, lpNot, lpOlBinder, lpOlBot, lpOlBoundTerm, lpOlConnective, lpOlConstantTerm, lpOlExists, lpOlForAll, lpOlFunctionApp, lpOlFunctionType, lpOlLambdaTerm, lpOlMonoQuantifiedTerm, lpOlPolyType, lpOlTerm, lpOlTop, lpOlTyVar, lpOlType, lpOlTypedBinaryConnective, lpOlTypedBinaryConnectiveTerm, lpOlTypedVar, lpOlUnappliedConnective, lpOlUnaryConnective, lpOlUnaryConnectiveTerm, lpOlUntypedBinaryConnective, lpOlUntypedBinaryConnectiveTerm, lpOlUntypedBinaryConnectiveTerm_multi, lpOlUntypedVar, lpOlUserDefinedPolyType, lpOlUserDefinedType, lpOlWildcard, lpOr, lpOtype, lpProofScript, lpProofScriptStep, lpRefine, lpReflexivity, lpRewritePattern, lpScheme, lpSet, lpSet2Schme, lpTerm, lpTypedVar, lpUntypedVar, lpWildcard}
 
 package object LPoutput {
@@ -52,6 +52,31 @@ package object LPoutput {
   ////////////////////////////////////////////////////////////////
   ////////// New LP AST helpers
   ////////////////////////////////////////////////////////////////
+
+  final case class PermutationResult(scripts: Seq[LpProofScript],
+                                      literals: Seq[lpLiteralInst],
+                                      proof: LpTerm[Level.Obj])
+
+  /** Construct a clause-permutation substep using output-position -> input-index
+    * order: Seq(1, 2, 0) turns [A, B, C] into [B, C, A]. Validate indices rather
+    * than comparing literal values, since a clause may contain equal literals.
+    * The identity permutation reuses the source proof without introducing a have.
+    */
+  def encodePermutationSubstep(name: Name,
+                                permutation: Seq[Int],
+                                literals: Seq[lpLiteralInst],
+                                sourceProof: LpTerm[Level.Obj]): PermutationResult = {
+    require(permutation.sorted == literals.indices,
+      "A clause permutation must contain every input index exactly once")
+    if (permutation == literals.indices) PermutationResult(Seq.empty, literals, sourceProof)
+    else {
+      val permutedLits = permutation.map(literals(_))
+      val application = LpLibs.MetaTheorems.Inst.permute(permutation, literals, sourceProof)
+      val step = LpProofScript.Have(name, LpType.Prf(nAry.disjunction(permutedLits.map(_.term))),
+        Seq(Left(LpProofScript.Refine(LpTerm.Obj(application)))))
+      PermutationResult(Seq(step), permutedLits, lpTermBuilder.localObj(name))
+    }
+  }
 
   /**
     * Collect the leading object-level lambda binders of an LP term.

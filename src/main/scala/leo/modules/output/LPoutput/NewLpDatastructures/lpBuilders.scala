@@ -204,6 +204,35 @@ case class lpLiteralInst(term: LpTerm[Level.Obj], polarity: Boolean, eq: Boolean
 }
 
 object lpLiteralInst {
+  final case class EquationalForm(literal: lpLiteralInst,
+                                   lhs: LpTerm[Level.Obj],
+                                   rhs: LpTerm[Level.Obj])
+
+  /** Describe an equivalent equational literal at the requested polarity.
+    * Propositions use equality with top. If their polarity must change, negate
+    * the proposition inside that equality (for example P becomes not(not P =
+    * top) at negative polarity). This constructs a shape, not its proof.
+    * Existing equations keep their polarity and sides; changing their sign
+    * would change their meaning rather than just their representation.
+    */
+  def equationalForm(literal: lpLiteralInst,
+                      desiredPolarity: Boolean): Either[String, EquationalForm] = {
+    literal.unsignedTerm.toRight("Cannot prepare a negative literal without its polarity wrapper").flatMap { body =>
+      if (literal.eq) {
+        if (literal.polarity != desiredPolarity)
+          Left("Cannot change the polarity of an existing equational literal")
+        else body match {
+          case LogicConst.Eq(_, lhs, rhs) => Right(EquationalForm(literal, lhs, rhs))
+          case _ => Left("An equational literal does not contain an equality")
+        }
+      } else {
+        val lhs = if (literal.polarity == desiredPolarity) body else LogicConst.Not(body)
+        val rhs = LogicConst.Top
+        Right(EquationalForm(equality(HolBaseTypes.O, lhs, rhs, desiredPolarity), lhs, rhs))
+      }
+    }
+  }
+
   /** Construct an equational literal; `sideType` is the type of `lhs` and `rhs`. */
   def equality(sideType: OlMonoType,
                lhs: LpTerm[Level.Obj],

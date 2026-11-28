@@ -436,8 +436,10 @@ object LPoutput {
         }
 
         case leo.modules.calculus.OrderedEqFac => replayWith(carryTypes) {
-          val encodings = encEqFact_proofScript(cl, cl.annotation.parents.head, cl.furtherInfo.addInfoEqFac, parentInLpEncID.head, sig.orig)
-          (toProofStepOld(cl, encStep, "OrderedEqFac", encodings._1, encodings._2),outputInfo)
+          FactoringEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig, useTypedIntroduction) match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "OrderedEqFac", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "OrderedEqFac", Left(Seq.empty), Some(reason)), outputInfo)
+          }
         }
 
         ////////////////////////////////////////

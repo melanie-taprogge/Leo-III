@@ -273,3 +273,23 @@ object FunRules {
   }
 
 }
+
+/** Typed applications of the existing positive and negative factoring lemmas. */
+object FactoringRules {
+  private def theorem(polarity: Boolean): LpTerm[Level.Obj] =
+    LpTerm.Const(SymRef.LP(QName.local(if (polarity) "EqFact_p" else "EqFact_n")))
+
+  def apply(polarity: Boolean, ty: OlMonoType,
+            x: LpTerm[Level.Obj], y: LpTerm[Level.Obj],
+            z: LpTerm[Level.Obj], v: LpTerm[Level.Obj],
+            sourceProof: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+    LpTerm.App(theorem(polarity), Seq(Arg.ImplicitTypeArg[Level.Obj](ty)) ++
+      Seq(x, y, z, v, sourceProof).map(Arg.Explicit[Level.Obj]))
+
+  def result(polarity: Boolean, ty: OlMonoType,
+             x: LpTerm[Level.Obj], y: LpTerm[Level.Obj],
+             z: LpTerm[Level.Obj], v: LpTerm[Level.Obj]): Seq[lpLiteralInst] =
+    Seq(lpLiteralInst.equality(ty, x, y, polarity),
+      lpLiteralInst.equality(ty, x, z, polarity = false),
+      lpLiteralInst.equality(ty, y, v, polarity = false))
+}
