@@ -229,7 +229,16 @@ case class AddInfoPara(withClause: Clause,
                        intoPosition: Position,
                        intoSubterm: Term,
                        preSimpClause: Clause,
-                       typeSubstNeeded: Boolean)
+                       // This flag belongs to the exceptional post-inference
+                       // branch, not the initial specialization of the premises.
+                       typeSubstNeeded: Boolean,
+                       // Source scopes are shared: the into parent has already
+                       // been renamed past the original with parent's variables.
+                       origTypeSubst: Subst,
+                       // Traces describe the single substitution pass ending at
+                       // withClause and intoClause, in their own literal order.
+                       withLiteralInfo: Seq[LiteralInfo],
+                       intoLiteralInfo: Seq[LiteralInfo])
 
 /** Exact occurrence changed by one application of a rewrite rule. */
 case class RewriteOccurrence(literalIndex: Int,

@@ -391,20 +391,28 @@ package inferenceControl {
       if (withLitPrincipleTy == intoTy) {
         // all good, no type unification needed. proceed to standard paramod
         singleParamod0(withWrapper, withClause, withIndex, withSide, withTerm, otherTerm,
-          intoWrapper, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm)
+          intoWrapper, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm,
+          Subst.id, Seq.empty, Seq.empty)
       } else {
         val maybeTypeSubst = TypeUnification(withLitPrincipleTy, intoTy)
         if (maybeTypeSubst.isDefined) {
           val typeSubst = maybeTypeSubst.get
-          val withClauseSubst = withClause.substitute(Subst.id, typeSubst)
+          // Preserve the ordinary substitution's result and Boolean
+          // normalization trace. Do not add ordering or eta-expansion passes.
+          val withSubstitution = withClause.lits.map(_.substituteAndTrack(Subst.id, typeSubst))
+          val withClauseSubst = Clause(withSubstitution.map(_._1))
           val withLitSubst = withClauseSubst(withIndex)
           val (withTermSubst, otherTermSubst) = Literal.getSidesOrdered(withLitSubst, withSide)
 
-          val shiftedIntoClauseSubst = shiftedIntoClause.substitute(Subst.id, typeSubst)
+          // These scopes already include the producer's independent term
+          // and type shifts; the same substitution acts on both premises.
+          val intoSubstitution = shiftedIntoClause.lits.map(_.substituteAndTrack(Subst.id, typeSubst))
+          val shiftedIntoClauseSubst = Clause(intoSubstitution.map(_._1))
           val shiftedIntoTermSubst = shiftedIntoTerm.substitute(Subst.id, typeSubst)
 
           singleParamod0(withWrapper, withClauseSubst, withIndex, withSide, withTermSubst, otherTermSubst,
-            intoWrapper, shiftedIntoClauseSubst, intoIndex, intoSide, intoPos, shiftedIntoTermSubst)
+            intoWrapper, shiftedIntoClauseSubst, intoIndex, intoSide, intoPos, shiftedIntoTermSubst,
+            typeSubst, withSubstitution.map(_._2), intoSubstitution.map(_._2))
         } else {
           // not unifiable, do not try to paramod
           null
@@ -425,7 +433,10 @@ package inferenceControl {
                                      // intoLit: Literal,
                                      intoSide: Side,
                                      intoPos: Position,
-                                     shiftedIntoTerm: Term)(implicit sig: Signature): AnnotatedClause = {
+                                     shiftedIntoTerm: Term,
+                                     origTypeSubst: Subst,
+                                     withLiteralInfo: Seq[LiteralInfo],
+                                     intoLiteralInfo: Seq[LiteralInfo])(implicit sig: Signature): AnnotatedClause = {
 
       val (result0,preSimp,simpUnderBilnder,usedLambdaDistinctness) = OrderedParamod(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm)(sig)
 
@@ -439,7 +450,9 @@ package inferenceControl {
         // all good, no type unification needed
         Out.finest(s"[Paramod] No type unification needed.")
         val addInfoPara = FurtherInfo()
-        addInfoPara.para = Some(AddInfoPara(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm, preSimp, false))
+        addInfoPara.para = Some(AddInfoPara(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm, preSimp,
+          typeSubstNeeded = false, origTypeSubst = origTypeSubst,
+          withLiteralInfo = withLiteralInfo, intoLiteralInfo = intoLiteralInfo))
         val intermediateClause =  if (result0 != preSimp) {
           val intermediateClause0 = AnnotatedClause(preSimp, InferredFrom(OrderedParamod, Seq(withWrapper, intoWrapper)), newProperties, addInfoPara)
           val addInfoSimp = FurtherInfo(addInfoSimpRule = Some("paraSimp"), rwUnderBinder = simpUnderBilnder, simpUsedLambdaDistinctness = usedLambdaDistinctness)
@@ -452,7 +465,8 @@ package inferenceControl {
           otherTerm, intoWrapper, shiftedIntoClause, intoIndex, intoSide, intoPos,
           shiftedIntoTerm, intermediateClause, Subst.id)
       } else {
-        // Calculate initial type substitution
+        // Premise types have already been unified in singleParamod02.
+        // A mismatched constraint type is exceptional; keep this branch guarded.
         assert(false)
         val maybeSubst = TypeUnification(uniEqLeft.ty, uniEqRight.ty)
         if (maybeSubst.isDefined) {
@@ -461,7 +475,9 @@ package inferenceControl {
           val result1 = result0.substituteOrdered(Subst.id, initialTypeSubst)(sig)._1
           val result2 = Clause(result1.lits.map(l => Literal.mkLit(l.left.etaExpand, l.right.etaExpand, l.polarity, l.oriented)))
           val addInfoPara = FurtherInfo()
-          addInfoPara.para = Some(AddInfoPara(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm, preSimp, true))
+          addInfoPara.para = Some(AddInfoPara(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm, preSimp,
+            typeSubstNeeded = true, origTypeSubst = origTypeSubst,
+            withLiteralInfo = withLiteralInfo, intoLiteralInfo = intoLiteralInfo))
           val intermediateClause = if (result0 != preSimp) {
             val preSimpRes1 = preSimp.substituteOrdered(Subst.id, initialTypeSubst)(sig)._1
             val preSimpRes2 = Clause(preSimpRes1.lits.map(l => Literal.mkLit(l.left.etaExpand, l.right.etaExpand, l.polarity, l.oriented)))
