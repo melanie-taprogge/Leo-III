@@ -307,7 +307,7 @@ object LPoutput {
   private def polymorphicReplayReason(step: ClauseProxy, sig: Signature, support: ReplaySupport): Option[String] = {
     val info = step.furtherInfo
     val hasTypeSubstitution =
-      info.para.exists(_.typeSubstNeeded) || info.addInfoEqFac.exists(_.origTypeSubst != Subst.id) ||
+      info.para.exists(p => p.typeSubstNeeded || p.origTypeSubst != Subst.id) || info.addInfoEqFac.exists(_.origTypeSubst != Subst.id) ||
       info.addInfoUni.subst.typeSubsts.nonEmpty || info.addInfoUni.origTypeSubst != Subst.id ||
       info.addInfoDetUni.uniSubst.encSubst.typeSubsts.nonEmpty ||
       info.addInfoDetUni.uniSubst.origTypeSubst != Subst.id ||
@@ -443,7 +443,7 @@ object LPoutput {
 
         ////////////////////////////////////////
         // Paramodulation encoding
-        case leo.modules.calculus.OrderedParamod => replayWith(carryTypes) {
+        case leo.modules.calculus.OrderedParamod => replayWith(replayTypeSubstitution) {
           ParamodulationEncoding.encodeParamod(cl, cl.annotation.parents, parentProofs, sig, useTypedIntroduction) match {
             case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "OrderedPara", Left(scripts), None), outputInfo)
             case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "OrderedPara", Left(Seq.empty), Some(reason)), outputInfo)

@@ -1,8 +1,9 @@
 package leo.modules.output.LPoutput
 
-import leo.datastructures.{AddInfoPara, Clause, ClauseProxy, Literal, Position, Subst, Term}
+import leo.datastructures.{AddInfoPara, Clause, ClauseProxy, Literal, LiteralInfo, Position, Subst, Term}
 import leo.modules.HOLSignature.{Exists, Forall, TyForall}
 import leo.modules.output.LPoutput.EncodeResult.{Encoded, NotEncodable}
+import leo.modules.output.LPoutput.ImplicitTransformationUtil.{LiteralInfo2LiteralTransforamtion, verifySubstitutionLiteralNormalisazion}
 import leo.modules.output.LPoutput.LpLibs.ND.Inst._
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures._
@@ -35,6 +36,7 @@ object ParamodulationEncoding {
   private final class ParamodulationSteps(context: Context) {
     var withLits: Seq[lpLiteralInst] = context.withLits
     var withProof: LpTerm[Level.Obj] = context.withProof
+    var intoProof: LpTerm[Level.Obj] = context.intoProof
     var scripts: Vector[LpProofScript] = Vector.empty
     var targetLits: Seq[lpLiteralInst] = context.encChild.lits
     var rewriteScripts: Vector[LpProofScript] = Vector.empty
@@ -52,8 +54,11 @@ object ParamodulationEncoding {
     *     constraint; the child contains ¬UF.
     *
     * Steps:
-    * 0) Introduce the child's type and term parameters. Translate premise-only
-    *    types at ι consistently in local expressions and parent applications.
+    * 0) Introduce the child's type and term parameters. Instantiate the original
+    *    parents with the recorded initial type substitution, renaming the into
+    *    parent's parameters first. Only remaining free type parameters absent
+    *    from the child receive ι, consistently in expressions and applications.
+    *    Prove the prepared premises using their recorded literal traces.
     *
     * 1) Ensure the rewrite literal is equational. If withLit is a positive
     *    proposition P, prove a separate premise with P replaced by P = ⊤.
@@ -79,7 +84,7 @@ object ParamodulationEncoding {
     *    named branch proofs ParaEqual and ParaUnequal.
     *
     * Notes:
-    *   - Actual initial type substitution remains guarded in initContext.
+    *   - The exceptional post-inference type-substitution branch remains unsupported.
     *   - Rewriting below binders is deferred. Reject such positions before
     *     calling the shared PatternBuilder; whole-binder replacement is allowed.
     */
@@ -92,6 +97,18 @@ object ParamodulationEncoding {
       case Left(reason) => NotEncodable(reason)
       case Right(context) =>
         val steps = new ParamodulationSteps(context)
+        if (context.info.origTypeSubst != Subst.id) {
+          encodeParentPreparation("ParaWithTypeInstantiation", context.withLits,
+            context.info.withLiteralInfo, steps.withProof).foreach { withStep =>
+            steps.scripts :+= withStep
+            steps.withProof = proofName(withStep.name.value)
+          }
+          encodeParentPreparation("ParaIntoTypeInstantiation", context.intoLits,
+            context.info.intoLiteralInfo, steps.intoProof).foreach { intoStep =>
+            steps.scripts :+= intoStep
+            steps.intoProof = proofName(intoStep.name.value)
+          }
+        }
         encodeWithLiteralPreparation(context, steps)
         // Construct the shared rewrite sequence before inserting it beneath
         // the branch assumptions. These are proof commands, not executed rewrites.
@@ -126,16 +143,20 @@ object ParamodulationEncoding {
     // shiftPast uses ordinary substitution, which deliberately drops them.
     val shiftedInto = Clause(intoParent.lits.map(_.applyRenamingSubstitution(
       Subst.shift(Clause.maxImplicitlyBound(withParent)), Subst.shift(Clause.maxTypeVar(withParent)))))
-    // Literal equality ignores side orientation, but positions and rewrite
-    // directions depend on it. Keep the existing renaming-only replay guard.
-    def sameLiterals(left: Seq[Literal], right: Seq[Literal]): Boolean =
-      left.length == right.length && left.zip(right).forall { case (l, r) =>
-        l.left == r.left && l.right == r.right && l.polarity == r.polarity &&
-          l.equational == r.equational && l.oriented == r.oriented
-      }
-    if (info.typeSubstNeeded || !sameLiterals(withParent.lits, info.withClause.lits) ||
-      !sameLiterals(shiftedInto.lits, info.intoClause.lits))
-      return Left("PARA: Premise instantiation beyond variable renaming not encoded")
+    // The producer's late substitution branch is exceptional and remains
+    // unsupported. The ordinary initial substitution is reconstructed below.
+    if (info.typeSubstNeeded)
+      return Left("PARA: post-inference type substitution not encoded")
+    val validation = for {
+      _ <- validatePreparedParent(withParent, info.withClause, info.withLiteralInfo,
+        info.origTypeSubst, "with")
+      _ <- validatePreparedParent(shiftedInto, info.intoClause, info.intoLiteralInfo,
+        info.origTypeSubst, "into")
+    } yield ()
+    validation match {
+      case Left(reason) => return Left(reason)
+      case Right(_) => ()
+    }
     if (!withParent.lits.isDefinedAt(info.withIndex))
       return Left(s"withLit index ${info.withIndex} out of range (${withParent.lits.length - 1})")
     if (!shiftedInto.lits.isDefinedAt(info.intoIndex))
@@ -149,11 +170,11 @@ object ParamodulationEncoding {
     val encChild = ClauseEncoding.clause2LP(child.cl, sharedVars, typeVars = typeVars)
     if (encChild.lits.isEmpty || encChild.lits.last.polarity || encChild.lits.last.unsignedTerm.isEmpty)
       return Left("PARA: final unification literal should be negated")
-    val withLits = ClauseEncoding.lits2Lp(withParent.lits, sharedVars,
+    val withLits = ClauseEncoding.lits2Lp(info.withClause.lits, sharedVars,
       replaceUnknownVars = true, typeVars = typeVars)
-    val intoLits = ClauseEncoding.lits2Lp(shiftedInto.lits, sharedVars,
+    val intoLits = ClauseEncoding.lits2Lp(info.intoClause.lits, sharedVars,
       replaceUnknownVars = true, typeVars = typeVars)
-    val intoLiteral = shiftedInto.lits(info.intoIndex)
+    val intoLiteral = info.intoClause.lits(info.intoIndex)
     val selectedSide = Literal.selectSide(intoLiteral, info.intoSide)
     for {
       _ <- validatePositionBoundary(selectedSide, info.intoPosition)
@@ -169,15 +190,59 @@ object ParamodulationEncoding {
       } else position.pattern
       val signed = if (intoLiteral.polarity) inside_pattern else LogicConst.Not(inside_pattern)
       val target = PatternBuilder.generateClausePattern(childIntoIndex, encChild.lits.length, signed)
-      // Renaming preserves declaration order. Applying the original into proof
-      // with the shifted clause's parameter description supplies exactly those
-      // renamed arguments; no second shift is applied during proof application.
+      // Apply the raw substitution to SOURCE parameter types. In particular,
+      // shiftedInto describes the renamed original declaration, not the already
+      // specialized info.intoClause. This preserves declaration order and avoids
+      // applying either the producer's shift or its type substitution twice.
       val withProof = SubstitutionEncoding.instantiateClauseProof(withParent, child.cl,
-        sharedVars, parentProofs.head, typeContext = Some(typeVars))
+        sharedVars, parentProofs.head, typeSubst = info.origTypeSubst, typeContext = Some(typeVars))
       val intoProof = SubstitutionEncoding.instantiateClauseProof(shiftedInto, child.cl,
-        sharedVars, parentProofs(1), typeContext = Some(typeVars))
+        sharedVars, parentProofs(1), typeSubst = info.origTypeSubst, typeContext = Some(typeVars))
       Context(info, encChild, withLits, intoLits, withProof, intoProof, childIntoIndex, target)
     }
+  }
+
+  /** Reconstruct the producer's one ordinary substitution pass, including
+    * Boolean normalization but no extra ordering or eta-expansion pass. Compare
+    * literal sides explicitly: native Literal equality ignores their order.
+    */
+  private def validatePreparedParent(source: Clause,
+                                      prepared: Clause,
+                                      literalInfo: Seq[LiteralInfo],
+                                      typeSubst: Subst,
+                                      label: String): Either[String, Unit] = {
+    if (prepared.lits.length != source.lits.length)
+      return Left(s"PARA: recorded $label premise has inconsistent literal positions")
+    val reconstructed = source.lits.map(_.substituteAndTrack(Subst.id, typeSubst))
+    val sameLiterals = reconstructed.map(_._1).zip(prepared.lits).forall { case (left, right) =>
+      left.left == right.left && left.right == right.right && left.polarity == right.polarity &&
+        left.equational == right.equational && left.oriented == right.oriented
+    }
+    if (!sameLiterals)
+      Left(s"PARA: recorded $label premise does not match the source type specialization")
+    else if (typeSubst == Subst.id && literalInfo.nonEmpty)
+      Left(s"PARA: unexpected $label preparation trace for identity type substitution")
+    else if (typeSubst != Subst.id && literalInfo != reconstructed.map(_._2))
+      Left(s"PARA: missing or inconsistent $label type-specialization trace")
+    else Right(())
+  }
+
+  /** The parent application already supplies the required type instances.
+    * The recorded target literals are specialized too: do not substitute them
+    * again. This local proof justifies the Boolean literal normalization that
+    * rebuilding the substituted parent may have performed. Without those
+    * rewrites, reuse the parent application directly; type specialization alone
+    * does not need a separate proof step.
+    */
+  private def encodeParentPreparation(name: String,
+                                       target: Seq[lpLiteralInst],
+                                       literalInfo: Seq[LiteralInfo],
+                                       parentProof: LpTerm[Level.Obj]): Option[Have] = {
+    val transformations = LiteralInfo2LiteralTransforamtion(literalInfo, 0)
+    val rewrites = verifySubstitutionLiteralNormalisazion(transformations,
+      target.map(_.polarity), target.length)
+    if (rewrites.isEmpty) None
+    else Some(have(name, LpType.Prf(nAry.disjunction(target.map(_.term))), rewrites :+ Refine(Obj(parentProof))))
   }
 
   /** Keep binder rewriting outside the current polymorphism work. The pattern
@@ -206,7 +271,7 @@ object ParamodulationEncoding {
         .fold(reason => throw new IllegalArgumentException(reason), identity).literal
       val target = context.withLits.updated(context.info.withIndex, prepared)
       val proof = transformLiteral("ParaWithLiteral", target, context.withLits, context.info.withIndex) :+
-        Refine(Obj(context.withProof))
+        Refine(Obj(steps.withProof))
       steps.scripts :+= have("equationalWithClause", LpType.Prf(nAry.disjunction(target.map(_.term))), proof)
       steps.withLits = target
       steps.withProof = proofName("equationalWithClause")
@@ -290,7 +355,7 @@ object ParamodulationEncoding {
 
   private def encodeBranchConclusion(context: Context, steps: ParamodulationSteps): Unit = {
     val intoWithConstraint = introduceDisjunction(Seq.empty, context.intoLits.map(_.term),
-      Seq(context.constraint.term), context.intoProof)
+      Seq(context.constraint.term), steps.intoProof)
     val result = if (steps.withLits.length == 1) intoWithConstraint
       else introduceDisjunction(steps.otherWithTerms,
         context.intoLits.map(_.term) :+ context.constraint.term, Seq.empty, intoWithConstraint)
