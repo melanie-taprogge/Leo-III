@@ -771,7 +771,8 @@ package inferenceControl {
     final def factorWithLit_LP(cl: AnnotatedClause, literals: Seq[Literal], maxLits: Set[Literal],
                             maxLitIndex: Int, maxLit: Literal)(state: LocalState): Set[AnnotatedClause] = {
 
-      // the only difference to the original is that I pass on the boolean true if type unification took place
+      // Retain the type substitution and each preparation pass for proof replay;
+      // the factoring decisions and resulting clauses stay the same.
 
       implicit val sig: Signature = state.signature
       var results: Set[AnnotatedClause] = Set.empty
@@ -793,17 +794,24 @@ package inferenceControl {
 
           if (maxLitTy == otherLitTy) {
             // all good, no type unification needed
-            results = results ++ factorLitLit_LP(cl, cl.cl, maxLitIndex, maxLit, curOtherLitIdx, otherLit,false)(state)
+            results = results ++ factorLitLit_LP(cl, cl.cl, maxLitIndex, maxLit, curOtherLitIdx, otherLit, Subst.id, Vector.empty)(state)
           } else {
             val maybeTypeSubst = TypeUnification(maxLitTy, otherLitTy)
             if (maybeTypeSubst.isDefined) {
               val typeSubst = maybeTypeSubst.get
-              val literalSubst = literals.map { l =>
-                val l2 = l.substituteOrdered(Subst.id, typeSubst)
-                Literal.mkOrdered(l2._1.left.etaExpand, l2._1.right.etaExpand, l2._1.polarity)
+              val substituted = literals.map(_.substituteOrdered(Subst.id, typeSubst))
+              val substitutedClause = Clause(substituted.map(_._1))
+              val literalSubst = substituted.map { case (lit, _) =>
+                Literal.mkOrdered(lit.left.etaExpand, lit.right.etaExpand, lit.polarity)
               }
-              //                val maxLitsSubst = maxLits.map(_.substituteOrdered(Subst.id, typeSubst))
-              results = results ++ factorLitLit_LP(cl, Clause(literalSubst.map(_._1)), maxLitIndex, literalSubst(maxLitIndex)._1, curOtherLitIdx, literalSubst(curOtherLitIdx)._1,true)(state)
+              val replayParent = Clause(literalSubst.map(_._1))
+              // Both passes can change literal representation. Save their own
+              // results and traces instead of merging transformations too early.
+              val preparation = Vector(
+                EqFacPreparation(substitutedClause, substituted.map(_._2)),
+                EqFacPreparation(replayParent, literalSubst.map(_._2)))
+              results = results ++ factorLitLit_LP(cl, replayParent, maxLitIndex, literalSubst(maxLitIndex)._1,
+                curOtherLitIdx, literalSubst(curOtherLitIdx)._1, typeSubst, preparation)(state)
             } else {
               /* not type unifiable, skip */
             }
@@ -872,7 +880,8 @@ package inferenceControl {
     }
 
     final def factorLitLit_LP(cl: AnnotatedClause, intermediateClause: Clause, maxLitIndex: Int, maxLit: Literal,
-                           otherLitIndex: Int, otherLit: Literal, typesUnified: Boolean)(state: LocalState): Set[AnnotatedClause] = {
+                           otherLitIndex: Int, otherLit: Literal, origTypeSubst: Subst,
+                           preparation: Vector[EqFacPreparation])(state: LocalState): Set[AnnotatedClause] = {
       implicit val sig: Signature = state.signature
       assert(maxLit.left.ty == otherLit.left.ty)
 
@@ -888,7 +897,9 @@ package inferenceControl {
         if (test1 && test2) {
           val (factor,uc1,uc2,wasSimplified) = OrderedEqFac.apply_LPenc(intermediateClause, maxLitIndex, Literal.leftSide, otherLitIndex, Literal.leftSide)
           val addInfoEqFac = new FurtherInfo()
-          addInfoEqFac.addInfoEqFac = (intermediateClause.lits(otherLitIndex),intermediateClause.lits(maxLitIndex),uc1,uc2,typesUnified,wasSimplified)
+          addInfoEqFac.addInfoEqFac = Some(AddInfoEqFac(intermediateClause.lits(otherLitIndex),
+            intermediateClause.lits(maxLitIndex), uc1, uc2, otherLitIndex, maxLitIndex,
+            origTypeSubst, intermediateClause, preparation, wasSimplified))
           val result = AnnotatedClause(factor,Role_Plain, InferredFrom(OrderedEqFac, cl), deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified, cl.properties) | ClauseAnnotation.PropNeedsUnification,addInfoEqFac)
           Out.finest(s"result: ${result.pretty(sig)}")
           results = results + result
@@ -901,7 +912,9 @@ package inferenceControl {
         if (test3 && test4) {
           val (factor,uc1,uc2,wasSimplified) = OrderedEqFac.apply_LPenc(intermediateClause, maxLitIndex, Literal.leftSide, otherLitIndex, Literal.rightSide)
           val addInfoEqFac = new FurtherInfo()
-          addInfoEqFac.addInfoEqFac = (intermediateClause.lits(otherLitIndex), intermediateClause.lits(maxLitIndex), uc1, uc2, typesUnified, wasSimplified)
+          addInfoEqFac.addInfoEqFac = Some(AddInfoEqFac(intermediateClause.lits(otherLitIndex),
+            intermediateClause.lits(maxLitIndex), uc1, uc2, otherLitIndex, maxLitIndex,
+            origTypeSubst, intermediateClause, preparation, wasSimplified))
           val result = AnnotatedClause(factor, Role_Plain, InferredFrom(OrderedEqFac, cl), deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified, cl.properties) | ClauseAnnotation.PropNeedsUnification,addInfoEqFac)
           Out.finest(s"result: ${result.pretty(sig)}")
           results = results + result
@@ -922,7 +935,9 @@ package inferenceControl {
             val adjustedClause = Clause(intermediateClause.lits.updated(otherLitIndex, Literal(Not(otherTerm), !otherLit.polarity)))
             val (factor,uc1,uc2,wasSimplified) = OrderedEqFac.apply_LPenc(adjustedClause, maxLitIndex, Literal.leftSide, otherLitIndex, Literal.leftSide)
             val addInfoEqFac = new FurtherInfo()
-            addInfoEqFac.addInfoEqFac = (intermediateClause.lits(otherLitIndex), intermediateClause.lits(maxLitIndex), uc1, uc2, typesUnified, wasSimplified)
+            addInfoEqFac.addInfoEqFac = Some(AddInfoEqFac(intermediateClause.lits(otherLitIndex),
+              intermediateClause.lits(maxLitIndex), uc1, uc2, otherLitIndex, maxLitIndex,
+              origTypeSubst, intermediateClause, preparation, wasSimplified))
             val result = AnnotatedClause(factor, Role_Plain, InferredFrom(OrderedEqFac, cl), deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified, cl.properties) | ClauseAnnotation.PropNeedsUnification,addInfoEqFac)
             results = results + result
           }

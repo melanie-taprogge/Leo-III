@@ -199,6 +199,27 @@ case class AddInfoCnf(renameHappend: Boolean = false,
 case class AddInfoCnfConj(idxInConj: Int,
                       numOfClauses: Int)
 
+/** One producer pass preparing a clause for equality factoring. Keep the
+  * passes separate: type substitution and eta expansion can each reorder or
+  * normalize literals, and their transformations must be replayed in order.
+  */
+final case class EqFacPreparation(clause: Clause,
+                                   literalInfo: Seq[LiteralInfo])
+
+/** Reconstruction data for one ordered equality-factoring occurrence. Literal
+  * positions refer to replayParent, before factoring removes either literal.
+  */
+final case class AddInfoEqFac(otherLit: Literal,
+                              maxLit: Literal,
+                              uc1: Literal,
+                              uc2: Literal,
+                              otherLitIndex: Int,
+                              maxLitIndex: Int,
+                              origTypeSubst: Subst,
+                              replayParent: Clause,
+                              preparation: Vector[EqFacPreparation],
+                              wasSimplified: Boolean)
+
 case class AddInfoPara(withClause: Clause,
                        withIndex: Int,
                        withSide: Literal.Side,
@@ -342,8 +363,8 @@ case class FurtherInfo (val addInfoSimpRule: Option[String] = None,
   var edLitBeforeAfter: Seq[(Literal,Literal)] = Seq.empty
   var addInfoBoolExt: Set[(Literal,Seq[Literal])] = Set.empty
   var addInfoSimp: Seq[(Seq[Int],Int)] = Seq.empty
-  // unification of types and simplification are represented as booleans for now, eventually I can replace this with information necessary to also encode these steps
-  var addInfoEqFac: (Literal,Literal,Literal,Literal,Boolean,Boolean) = (Literal.mkLit(LitTrue(),false),Literal.mkLit(LitTrue(),false),Literal.mkLit(LitTrue(),false),Literal.mkLit(LitTrue(),false),false,false)
+  /** None means that factoring reconstruction metadata was not recorded. */
+  var addInfoEqFac: Option[AddInfoEqFac] = None
   var para: Option[AddInfoPara] = None
   var addInfoDefExp:Option[Literal] = None
   var addInfoUniRule: (String,(Literal,Literal)) = ("",(Literal(LitFalse(),false),Literal(LitFalse(),false))) // todo for now I am doing it this way but maybe if i do not need this for other rules as well it would be better to use tuples

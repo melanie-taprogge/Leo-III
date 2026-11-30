@@ -1,7 +1,8 @@
 package leo.modules.output.LPoutput
 
-import leo.datastructures.{ClauseProxy, Literal}
+import leo.datastructures.{AddInfoEqFac, ClauseProxy, Literal, Subst}
 import leo.modules.output.LPoutput.EncodeResult.{Encoded, NotEncodable}
+import leo.modules.output.LPoutput.ImplicitTransformationUtil.{LiteralInfo2LiteralTransforamtion, verifySubstitutionLiteralNormalisazion}
 import leo.modules.output.LPoutput.LpLibs.FactoringRules
 import leo.modules.output.LPoutput.NewLpDatastructures._
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Assume, Have, Refine}
@@ -17,6 +18,7 @@ object FactoringEncoding {
   private final case class FactoringContext(child: ClauseProxy,
                                              parent: ClauseProxy,
                                              parentProof: LpTerm[Level.Obj],
+                                             info: AddInfoEqFac,
                                              typeVars: TypeVariableContext,
                                              sharedVarMap: Map[Int, String],
                                              encChild: lpClauseInst,
@@ -66,22 +68,41 @@ object FactoringEncoding {
                            parent: ClauseProxy,
                            parentProof: LpTerm[Level.Obj],
                            sig: LpSig): Either[String, FactoringContext] = {
-    val (otherLit, maxLit, uc1, uc2, typesUnified, wasSimplified) = child.furtherInfo.addInfoEqFac
-    // Keep the existing support boundaries during the migration. In particular,
-    // specializing the parent's types needs producer metadata added separately.
-    if (typesUnified)
-      return Left("The LP encoding of EqFact including type unification is not implemented yet")
-    if (wasSimplified)
+    val info = child.furtherInfo.addInfoEqFac match {
+      case Some(recorded) => recorded
+      case None => return Left("EqFact: reconstruction metadata not recorded")
+    }
+    val otherLit = info.otherLit
+    val maxLit = info.maxLit
+    val uc1 = info.uc1
+    val uc2 = info.uc2
+    if (info.wasSimplified)
       return Left("The LP encoding of EqFact including simplification is not implemented yet")
     if (parent.cl.lits.length != 2)
       return Left("The LP encoding of EqFact is not implemented for the application to clauses of length more than two yet")
     if (child.cl.lits.length != 3)
       return Left("EqFact: expected one retained literal followed by two unification constraints")
 
-    val otherIndices = parent.cl.lits.indices.filter(index => parent.cl.lits(index) == otherLit)
-    val maxIndices = parent.cl.lits.indices.filter(index => parent.cl.lits(index) == maxLit)
-    if (otherIndices.length != 1 || maxIndices.length != 1 || otherIndices.head == maxIndices.head)
-      return Left("EqFact: selected literals cannot be identified uniquely in the parent")
+    val replayParent = info.replayParent
+    val otherIndex = info.otherLitIndex
+    val maxIndex = info.maxLitIndex
+    // Type specialization can make two different source literals identical.
+    // Use the producer's positions instead of searching by literal equality.
+    if (replayParent.lits.length != parent.cl.lits.length || otherIndex == maxIndex ||
+      !replayParent.lits.isDefinedAt(otherIndex) || !replayParent.lits.isDefinedAt(maxIndex) ||
+      replayParent.lits(otherIndex) != otherLit || replayParent.lits(maxIndex) != maxLit)
+      return Left("EqFact: recorded literal positions do not match the replay parent")
+    if (info.origTypeSubst != Subst.id && info.preparation.isEmpty)
+      return Left("EqFact: type-specialization preparation trace not recorded")
+    if (info.origTypeSubst != Subst.id && info.preparation.length != 2)
+      return Left("EqFact: type-specialization trace must retain both preparation passes")
+    if (info.preparation.lastOption.exists(stage =>
+      stage.clause.lits.map(lit => (lit.left, lit.right, lit.polarity)) !=
+        replayParent.lits.map(lit => (lit.left, lit.right, lit.polarity))))
+      return Left("EqFact: preparation trace does not end at the recorded replay parent")
+    if (info.preparation.exists(stage => stage.clause.lits.length != replayParent.lits.length ||
+      stage.literalInfo.length != replayParent.lits.length))
+      return Left("EqFact: preparation trace has inconsistent literal positions")
 
     // The old encoder uses P = top (or its negative form) for a propositional
     // premise. Crossed pairings need a different preparation, so keep them
@@ -96,15 +117,15 @@ object FactoringEncoding {
     val encChild = ClauseEncoding.clause2LP(child.cl, sharedVarMap, typeVars = typeVars)
     // Parent parameters absent from the goal receive the same specialization
     // and witnesses in the local implication and in the parent application.
-    val parentLits = ClauseEncoding.lits2Lp(parent.cl.lits, sharedVarMap,
+    val parentLits = ClauseEncoding.lits2Lp(replayParent.lits, sharedVarMap,
       replaceUnknownVars = true, typeVars = typeVars)
     val polarity = maxLit.polarity
     val eqType = TypeEncoding.type2LP(maxLit.left.ty, typeVars)
     for {
-      initialOther <- lpLiteralInst.equationalForm(parentLits(otherIndices.head), polarity)
-      preparedMax <- lpLiteralInst.equationalForm(parentLits(maxIndices.head), polarity)
-    } yield FactoringContext(child, parent, parentProof, typeVars, sharedVarMap,
-      encChild, parentLits, Seq(otherIndices.head, maxIndices.head), polarity,
+      initialOther <- lpLiteralInst.equationalForm(parentLits(otherIndex), polarity)
+      preparedMax <- lpLiteralInst.equationalForm(parentLits(maxIndex), polarity)
+    } yield FactoringContext(child, parent, parentProof, info, typeVars, sharedVarMap,
+      encChild, parentLits, Seq(otherIndex, maxIndex), polarity,
       eqType, alignOtherLiteral(initialOther, otherLit, uc1, uc2), preparedMax)
   }
 
@@ -172,11 +193,49 @@ object FactoringEncoding {
     val wholeType = LpType.Arrow(LpType.Prf(nAry.disjunction(context.parentLits.map(_.term))),
       LpType.Prf(context.encChild.term))
     val wholeStep = Have(wholeName, wholeType, steps.scripts.map(Left(_)))
-    val instantiatedParent = SubstitutionEncoding.instantiateClauseProof(
-      context.parent.cl, context.child.cl, context.sharedVarMap, context.parentProof,
-      typeContext = Some(context.typeVars))
+    val (instantiatedParent, specializationSteps) = encodeParentSpecialization(context)
     val finish = Refine(Obj(lpTermBuilder.app(ProofTermUtil.proofName(wholeName), Seq(instantiatedParent))))
-    Encoded(encClauseVariableIntroduction(context.encChild, useTypedIntroduction, sig) ++ Seq(wholeStep, finish))
+    Encoded(encClauseVariableIntroduction(context.encChild, useTypedIntroduction, sig) ++
+      specializationSteps ++ Seq(wholeStep, finish))
+  }
+
+  /** Instantiate the original declaration, then justify each producer pass.
+    * Source parameter types are specialized by the shared application helper;
+    * the prepared clauses already use target types and must not be substituted
+    * again. Each have therefore states exactly the recorded intermediate clause.
+    */
+  private def encodeParentSpecialization(context: FactoringContext): (LpTerm[Level.Obj], Vector[LpProofScript]) = {
+    var proof = SubstitutionEncoding.instantiateClauseProof(
+      context.parent.cl, context.child.cl, context.sharedVarMap, context.parentProof,
+      typeSubst = context.info.origTypeSubst, typeContext = Some(context.typeVars))
+    var scripts = Vector.empty[LpProofScript]
+    var previousClause = context.parent.cl
+    var previousLits = Vector.empty[lpLiteralInst]
+
+    context.info.preparation.zipWithIndex.foreach { case (stage, index) =>
+      val target = ClauseEncoding.lits2Lp(stage.clause.lits, context.sharedVarMap,
+        replaceUnknownVars = true, typeVars = context.typeVars)
+      val effectiveInfo = stage.literalInfo.zip(previousClause.lits).map { case (info, before) =>
+        // The eta pass calls mkOrdered even for P, whose implicit right side is
+        // true. Its reported P = true normalization must not be replayed on P
+        // a second time. Retain actual changes to equational source literals.
+        if (!before.equational) info.copy(normalize = None) else info
+      }
+      val transformations = LiteralInfo2LiteralTransforamtion(effectiveInfo, 0)
+      val rewrites = verifySubstitutionLiteralNormalisazion(transformations,
+        target.map(_.polarity), target.length)
+      // Eta expansion alone can be closed by conversion. Avoid a redundant
+      // second have when the translated intermediate clause is already equal.
+      if (index == 0 || rewrites.nonEmpty || target != previousLits) {
+        val name = Name(if (index == 0) "EqFacTypeInstantiation" else s"EqFacPreparation_$index")
+        scripts :+= Have(name, LpType.Prf(nAry.disjunction(target.map(_.term))),
+          (rewrites :+ Refine(Obj(proof))).map(Left(_)))
+        proof = ProofTermUtil.proofName(name)
+      }
+      previousClause = stage.clause
+      previousLits = target.toVector
+    }
+    (proof, scripts)
   }
 
   /** Reconcile a target clause goal with the clause proved by the next refine.
