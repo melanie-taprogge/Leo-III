@@ -10,7 +10,6 @@ import leo.modules.prover.LocalState
 import leo.modules.{numbersInProof, saturatedUserSignature, symbolsInProof, typeSymbolsInProof}
 import leo.modules.output.LPoutput.OldLpDatastructures.Encodings._
 import leo.modules.output.LPoutput.OldLpDatastructures.LPSignature.{lpDne, tempLib, tempLibDeps}
-import leo.modules.output.LPoutput.ModularProofEncoding.ParamodEncoding.encPara
 import leo.modules.output.LPoutput.ClausificationEncoding.{encCnf, encCnfConj, encSkolem, useReflectiveCnfBooleanBridges}
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 import leo.modules.output.LPoutput.ModularProofEncoding._
@@ -445,16 +444,10 @@ object LPoutput {
         ////////////////////////////////////////
         // Paramodulation encoding
         case leo.modules.calculus.OrderedParamod => replayWith(carryTypes) {
-          val (parentWithClause, parentIntoClause) = extractParentInfo2_new(cl, stepInfo.identicalSteps.toMap, proofReferences) match {
-            case Left(error) => throw new Exception(error)
-            case Right(value) => value
+          ParamodulationEncoding.encodeParamod(cl, cl.annotation.parents, parentProofs, sig, useTypedIntroduction) match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "OrderedPara", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "OrderedPara", Left(Seq.empty), Some(reason)), outputInfo)
           }
-          val addInfoPara = cl.furtherInfo.para match {
-            case Some(value) => value
-            case None => throw new Exception("Error in Lmabdapi encoding: No additional information for the Lambdapi encoding was supplied")
-          }
-          val (encProof, cantencode) = encPara(cl.cl, parentWithClause, parentIntoClause, addInfoPara, sig.orig)
-          (toProofStepOld(cl, encStep, "OrderedPara", encProof, cantencode),outputInfo)
         }
 
         case leo.modules.calculus.DefExpSimp => replayWith() {
