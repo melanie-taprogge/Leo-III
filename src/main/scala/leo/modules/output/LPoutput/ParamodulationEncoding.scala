@@ -80,7 +80,8 @@ object ParamodulationEncoding {
     *
     * Notes:
     *   - Actual initial type substitution remains guarded in initContext.
-    *   - Rewrite-position restrictions are reported by the shared PatternBuilder.
+    *   - Rewriting below binders is deferred. Reject such positions before
+    *     calling the shared PatternBuilder; whole-binder replacement is allowed.
     */
   def encodeParamod(child: ClauseProxy,
                     parents: Seq[ClauseProxy],
@@ -155,6 +156,7 @@ object ParamodulationEncoding {
     val intoLiteral = shiftedInto.lits(info.intoIndex)
     val selectedSide = Literal.selectSide(intoLiteral, info.intoSide)
     for {
+      _ <- validatePositionBoundary(selectedSide, info.intoPosition)
       position <- PatternBuilder.leoPosition2LpPattern(selectedSide, info.intoPosition, typeVars = typeVars)
     } yield {
       // Native indices refer to the parent term structure. The surrounding
@@ -175,6 +177,26 @@ object ParamodulationEncoding {
       val intoProof = SubstitutionEncoding.instantiateClauseProof(shiftedInto, child.cl,
         sharedVars, parentProofs(1), typeContext = Some(typeVars))
       Context(info, encChild, withLits, intoLits, withProof, intoProof, childIntoIndex, target)
+    }
+  }
+
+  /** Keep binder rewriting outside the current polymorphism work. The pattern
+    * builder can descend below object binders, but replay also needs consistent
+    * eta forms in its goals and rewrite equalities. That extension is deferred.
+    */
+  private def validatePositionBoundary(term: Term, position: Position): Either[String, Unit] = {
+    import leo.datastructures.Term._
+    if (position == Position.root) Right(())
+    else term match {
+      case _ :::> _ | TypeLambda(_) | Forall(_) | Exists(_) | TyForall(_) =>
+        Left("Rewriting under binders not possible")
+      case head ∙ args =>
+        if (position.posHead == 0) validatePositionBoundary(head, position.tail)
+        else args.lift(position.posHead - 1) match {
+          case Some(Left(argument)) => validatePositionBoundary(argument, position.tail)
+          case _ => Left("PARA: invalid or unsupported rewrite position")
+        }
+      case _ => Left("PARA: invalid or unsupported rewrite position")
     }
   }
 
