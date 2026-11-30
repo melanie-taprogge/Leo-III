@@ -27,7 +27,20 @@ object SimplificationEncoding {
   // tactic involving simplification and eta expansion
 
   val rwEtaTac = lpRewrite(None,etaExpTermName,true)
-  def constructSimpTac(tacticName: lpEval) = lpRepeat(lpOrElse(tacticName,lpOrElse(lpTacSimplify(true),rwEtaTac)))
+
+  private val closeSimpGoalTac = {
+    val hypothesis = lpUntypedVar(lpConstantTerm("openSimpGoal"))
+    lpRefine(lpLambdaTerm(Seq(hypothesis), hypothesis))
+  }
+
+  // Try identity closure only after simplification and eta expansion. On a
+  // quantified goal, an earlier lambda refinement can leave typing constraints
+  // instead of failing, preventing orelse from reaching the eta alternative.
+  // Keep closure inside repeat so it cannot act on an enclosing proof goal
+  // after another alternative has already finished the local implication.
+  def constructSimpTac(tacticName: lpEval) =
+    lpRepeat(lpOrElse(tacticName,
+      lpOrElse(lpTacSimplify(true), lpOrElse(rwEtaTac, closeSimpGoalTac))))
 
   val allSimpRuleTactic = constructSimpTac(allSimpRuleOnceApplicationStep)
   val allSimpRuleWithArithmaticTactic = constructSimpTac(allSimpWithArithmeticOnceRuleApplicationStep)
