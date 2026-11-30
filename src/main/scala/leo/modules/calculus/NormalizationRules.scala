@@ -35,9 +35,19 @@ object DefExpSimp extends CalculusRule {
     Simp.normalize(t.δ_expand_upTo(symb).betaNormalize.etaExpand)
   }
 
-  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Boolean, Term) = {
+  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Boolean, Term) =
+    applyAndTrack(t, None)
+
+  final def apply_andTrack(t: Term, context: DefinitionExpansionContext)
+                         (implicit sig: Signature): (Term, Boolean, Term) = {
+    context.checkSignature(sig)
+    applyAndTrack(t, Some(context))
+  }
+
+  private def applyAndTrack(t: Term, context: Option[DefinitionExpansionContext])
+                           (implicit sig: Signature): (Term, Boolean, Term) = {
     val symb: Set[Signature.Key] = Set(sig("?").key, sig("&").key, sig("=>").key)
-    val expandedTerm = t.δ_expand_upTo(symb).betaNormalize.etaExpand
+    val expandedTerm = t.δ_expand_upTo(symb, context).betaNormalize.etaExpand
     val (simplifiedTerm, simpInfo) = Simp.normalize_rwUnderBinder(expandedTerm)
     (simplifiedTerm, simpInfo,expandedTerm)
   }

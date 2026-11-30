@@ -32,7 +32,7 @@ object SeqLoop {
     myAssert(!lit.equational, s"[Preprocess] initial literal equational: ${cur.cl.pretty(sig)}")
 
     // Def expansion and simplification
-    val expanded = Control.expandDefinitions(cur)
+    val expanded = Control.expandDefinitions(cur, state.definitionExpansionContext)
     if (state.externalProvers.nonEmpty) state.addInitial(Set(expanded))
     val polaritySwitchedAndExpanded = Control.switchPolarity(expanded)
     // We may instantiate here special symbols for universal variables
@@ -123,7 +123,7 @@ object SeqLoop {
       // Initialize indexes
       state.initUnprocessed()
       val toPreprocess = if (state.negConjecture.nonEmpty) {
-        val expandedNegatedConjectures = state.negConjecture.map(c => Control.expandDefinitions(c))
+        val expandedNegatedConjectures = state.negConjecture.map(c => Control.expandDefinitions(c, state.definitionExpansionContext))
         state.defConjSymbols(expandedNegatedConjectures)
         val input0 = expandedNegatedConjectures.toSeq ++ input
         Control.initIndexes(input0)
