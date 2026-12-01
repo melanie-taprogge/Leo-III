@@ -20,11 +20,12 @@ object ParamodulationEncoding {
                                     withProof: LpTerm[Level.Obj],
                                     intoProof: LpTerm[Level.Obj],
                                     childIntoIndex: Int,
-                                    targetPattern: RewritePattern) {
+                                    targetPattern: RewritePattern,
+                                    equationalConstraint: lpLiteralInst) {
     def withLiteral: lpLiteralInst = withLits(info.withIndex)
     def intoLiteral: lpLiteralInst = intoLits(info.intoIndex)
     def constraint: lpLiteralInst = encChild.lits.last
-    def positiveConstraint: LpTerm[Level.Obj] = constraint.unsignedTerm.get
+    def positiveConstraint: LpTerm[Level.Obj] = equationalConstraint.unsignedTerm.get
     def childTerms: Seq[LpTerm[Level.Obj]] = encChild.lits.map(_.term)
   }
 
@@ -51,7 +52,7 @@ object ParamodulationEncoding {
     *   - withClause / withLit: premise and selected literal used for rewriting.
     *   - intoClause / intoLit: premise and selected literal that is rewritten.
     *   - UF: the positive equality u = v underlying the new unification
-    *     constraint; the child contains ¬UF.
+    *     constraint; the child contains ¬UF, possibly Boolean-normalized.
     *
     * Steps:
     * 0) Introduce the child's type and term parameters. Instantiate the original
@@ -63,7 +64,9 @@ object ParamodulationEncoding {
     * 1) Ensure the rewrite literal is equational. If withLit is a positive
     *    proposition P, prove a separate premise with P replaced by P = ⊤.
     *
-    * 2) Construct the two branches of the classical split on UF:
+    * 2) Reconstruct UF from the recorded operands if the child constraint is
+    *    non-equational. Prepare the alignment from that child literal to ¬UF.
+    *    Construct the two branches of the classical split on the equality UF:
     *    A) UF holds: assume its proof as uniConsEq.
     *       - For a unary withClause, use its instantiated proof directly.
     *       - For a longer withClause, split on its selected literal:
@@ -77,8 +80,10 @@ object ParamodulationEncoding {
     *             first using withLit and then using the equality UF.
     *       (iii) Close using the instantiated intoClause proof and disjunction
     *             introduction, retaining the other with-literals and ¬UF.
-    *    B) UF does not hold: assume ¬UF and introduce that negative
-    *       constraint directly into the child clause.
+    *    B) UF does not hold: assume ¬UF, restore its equational representation
+    *       in the child goal when needed, and close by disjunction introduction.
+    *       For example, the child may contain ¬P or P instead of ¬(P = ⊤)
+    *       or ¬(P = ⊥), respectively.
     *
     * 3) Apply disjunction elimination to excluded middle on UF, using the
     *    named branch proofs ParaEqual and ParaUnequal.
@@ -93,7 +98,7 @@ object ParamodulationEncoding {
                     parentProofs: Seq[LpTerm[Level.Obj]],
                     sig: LpSig,
                     useTypedIntroduction: Boolean = false): EncodeResult = {
-    initContext(child, parents, parentProofs) match {
+    initContext(child, parents, parentProofs, sig) match {
       case Left(reason) => NotEncodable(reason)
       case Right(context) =>
         val steps = new ParamodulationSteps(context)
@@ -110,6 +115,7 @@ object ParamodulationEncoding {
           }
         }
         encodeWithLiteralPreparation(context, steps)
+        val constraintPreparation = encodeConstraintPreparation(context)
         // Construct the shared rewrite sequence before inserting it beneath
         // the branch assumptions. These are proof commands, not executed rewrites.
         encodeTargetPreparation(context, steps)
@@ -120,7 +126,7 @@ object ParamodulationEncoding {
         val equalityBody = if (steps.withLits.length == 1) steps.rewriteScripts
           else encodeWithClauseSplit(context, steps)
         encodeEqualityBranch(context, steps, equalityBody)
-        encodeInequalityBranch(context, steps)
+        encodeInequalityBranch(context, steps, constraintPreparation)
         val finish = eliminateDisjunction(excludedMiddle(context.positiveConstraint),
           proofName("ParaEqual"), proofName("ParaUnequal"))
         Encoded(encClauseVariableIntroduction(context.encChild, useTypedIntroduction, sig) ++
@@ -130,7 +136,8 @@ object ParamodulationEncoding {
 
   private def initContext(child: ClauseProxy,
                            parents: Seq[ClauseProxy],
-                           parentProofs: Seq[LpTerm[Level.Obj]]): Either[String, Context] = {
+                           parentProofs: Seq[LpTerm[Level.Obj]],
+                           sig: LpSig): Either[String, Context] = {
     if (parents.length != 2 || parentProofs.length != 2)
       return Left("PARA: expected two ordered proof parents")
     val info = child.furtherInfo.para match {
@@ -168,8 +175,8 @@ object ParamodulationEncoding {
     val typeVars = TypeVariableContext.forClause(child.cl)
     val sharedVars = ClauseEncoding.clauseVars2LP(child.cl.implicitlyBound)._2
     val encChild = ClauseEncoding.clause2LP(child.cl, sharedVars, typeVars = typeVars)
-    if (encChild.lits.isEmpty || encChild.lits.last.polarity || encChild.lits.last.unsignedTerm.isEmpty)
-      return Left("PARA: final unification literal should be negated")
+    if (encChild.lits.isEmpty)
+      return Left("PARA: final unification literal not recorded")
     val withLits = ClauseEncoding.lits2Lp(info.withClause.lits, sharedVars,
       replaceUnknownVars = true, typeVars = typeVars)
     val intoLits = ClauseEncoding.lits2Lp(info.intoClause.lits, sharedVars,
@@ -178,6 +185,8 @@ object ParamodulationEncoding {
     val selectedSide = Literal.selectSide(intoLiteral, info.intoSide)
     for {
       _ <- validatePositionBoundary(selectedSide, info.intoPosition)
+      constraint <- reconstructConstraint(info, child.cl.lits.last, encChild.lits.last,
+        sharedVars, typeVars, sig)
       position <- PatternBuilder.leoPosition2LpPattern(selectedSide, info.intoPosition, typeVars = typeVars)
     } yield {
       // Native indices refer to the parent term structure. The surrounding
@@ -198,7 +207,52 @@ object ParamodulationEncoding {
         sharedVars, parentProofs.head, typeSubst = info.origTypeSubst, typeContext = Some(typeVars))
       val intoProof = SubstitutionEncoding.instantiateClauseProof(shiftedInto, child.cl,
         sharedVars, parentProofs(1), typeSubst = info.origTypeSubst, typeContext = Some(typeVars))
-      Context(info, encChild, withLits, intoLits, withProof, intoProof, childIntoIndex, target)
+      Context(info, encChild, withLits, intoLits, withProof, intoProof, childIntoIndex, target, constraint)
+    }
+  }
+
+  /** Keep an equality for the case split and rewriting, even when Leo has
+    * represented its negative literal as a proposition. The selected with-side
+    * and intoSubterm already use the prepared parents' shared, specialized scope;
+    * no new metadata or second substitution is needed to recover the operands.
+    */
+  private def reconstructConstraint(info: AddInfoPara,
+                                      recorded: Literal,
+                                      encoded: lpLiteralInst,
+                                      sharedVars: Map[Int, String],
+                                      typeVars: TypeVariableContext,
+                                      sig: LpSig): Either[String, lpLiteralInst] = {
+    if (encoded.eq) {
+      if (encoded.polarity) Left("PARA: equational unification literal should be negated")
+      else Right(encoded) // Preserve the producer's existing equality orientation.
+    } else {
+      val source = Literal.selectSide(info.withClause.lits(info.withIndex), info.withSide).etaExpand
+      val target = info.intoSubterm.etaExpand
+      if (source.ty != target.ty)
+        return Left("PARA: recorded unification operands have different types")
+      // Repeat the producer's literal construction only to validate the recorded
+      // child. Encoding that result would lose the equality again at top/bottom.
+      val expected = Literal.mkNegOrdered(source, target)(sig.orig)._1
+      if (expected.left != recorded.left || expected.right != recorded.right ||
+        expected.polarity != recorded.polarity || expected.equational != recorded.equational)
+        Left("PARA: normalized unification constraint does not match the recorded operands")
+      else Right(lpLiteralInst.equality(TypeEncoding.type2LP(source.ty, typeVars),
+        TermEncoding.term2LP(source, sharedVars, replaceUnknownVars = true, typeVars = typeVars),
+        TermEncoding.term2LP(target, sharedVars, replaceUnknownVars = true, typeVars = typeVars),
+        polarity = false))
+    }
+  }
+
+  /** Prepare the negative branch's goal alignment separately from its logical
+    * construction. The branch assumes ¬UF; only the final literal's representation
+    * changes, so the existing disjunction introduction can then use that proof.
+    */
+  private def encodeConstraintPreparation(context: Context): Vector[LpProofScript] = {
+    if (context.constraint == context.equationalConstraint) Vector.empty
+    else {
+      val index = context.encChild.lits.length - 1
+      transformLiteral("ParaConstraintNormalization", context.encChild.lits,
+        context.encChild.lits.updated(index, context.equationalConstraint), index)
     }
   }
 
@@ -344,7 +398,7 @@ object ParamodulationEncoding {
     val rewriteTarget = if (context.info.withSide == Literal.leftSide) withLiteral.lhs else withLiteral.rhs
     val constraintLeft = context.positiveConstraint match {
       case LogicConst.Eq(_, lhs, _) => lhs
-      case other => other
+      case _ => throw new IllegalStateException("PARA: prepared constraint is not an equality")
     }
     steps.rewriteScripts ++= Vector(
       Comment("Rewrite parent with unification constraint"),
@@ -362,13 +416,16 @@ object ParamodulationEncoding {
     steps.rewriteScripts :+= Refine(Obj(result))
   }
 
-  private def encodeInequalityBranch(context: Context, steps: ParamodulationSteps): Unit = {
+  private def encodeInequalityBranch(context: Context,
+                                      steps: ParamodulationSteps,
+                                      preparation: Seq[LpProofScript]): Unit = {
     val assumed = proofName("uniLitInEq")
     val result = if (context.encChild.lits.length > 2)
-      introduceDisjunction(context.childTerms.init, Seq(context.constraint.term), Seq.empty, assumed)
+      introduceDisjunction(context.childTerms.init, Seq(context.equationalConstraint.term), Seq.empty, assumed)
     else introduceRightDisjunct(assumed)
-    steps.scripts :+= have("ParaUnequal", LpType.Arrow(LpType.Prf(context.constraint.term),
-      LpType.Prf(context.encChild.term)), Seq(Assume(Seq(Name("uniLitInEq"))), Refine(Obj(result))))
+    val body = Seq(Assume(Seq(Name("uniLitInEq")))) ++ preparation :+ Refine(Obj(result))
+    steps.scripts :+= have("ParaUnequal", LpType.Arrow(LpType.Prf(context.equationalConstraint.term),
+      LpType.Prf(context.encChild.term)), body)
   }
 
   private def transformLiteral(name: String,
