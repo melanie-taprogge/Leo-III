@@ -387,8 +387,7 @@ object LPoutput {
 
       rule match {
         case leo.modules.calculus.FullCNF | leo.modules.calculus.RenameCNF =>
-          val support = if (cl.furtherInfo.cnfInfo.addInfoQuants.isEmpty) carryTypes else monomorphicReplay
-          replayWith(support) {
+          replayWith(carryTypes) {
             encCnf(cl, parentProofs, sig, useTypedIntroduction, standaloneSubproofThreshold,
               namesInScope, useReflectiveCnfBooleanBridges, cnfReplayOptions) match {
               case Right(encoding) =>

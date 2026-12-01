@@ -71,6 +71,9 @@ object SubstitutionEncoding {
     * them again can change the meaning of their type-variable indices.
     * `typeContext` lets replay retain extra term parameters while using the
     * final child's available types (as in RewriteWithParentVars).
+    * `availableTermVars` can restrict term availability independently: CNF
+    * reconstruction keeps generalized variables bound instead of introducing
+    * them as ordinary parameters, even though they occur in the final child.
     * With identity substitutions, retained parameters pass through and missing
     * parameters use the individual-type and term-witness fallbacks below.
     */
@@ -80,8 +83,10 @@ object SubstitutionEncoding {
                              parentProof: LpTerm[Level.Obj],
                              termSubst: Seq[UniTermSubst] = Seq.empty,
                              typeSubst: Subst = Subst.id,
-                             typeContext: Option[TypeVariableContext] = None): LpTerm[Level.Obj] =
-    instantiateQuantifiedProof(parent.implicitlyBound, parent.typeVars.reverse, child, sharedVarMap,
+                             typeContext: Option[TypeVariableContext] = None,
+                             availableTermVars: Option[Seq[(Int, Type)]] = None): LpTerm[Level.Obj] =
+    instantiateQuantifiedProof(parent.implicitlyBound, parent.typeVars.reverse,
+      availableTermVars.getOrElse(child.implicitlyBound), sharedVarMap,
       parentProof, termSubst, typeSubst, typeContext.getOrElse(TypeVariableContext.forClause(child)))
 
   /** Instantiate a pointwise proof with explicitly ordered type and term binders.
@@ -95,7 +100,8 @@ object SubstitutionEncoding {
                                 child: Clause,
                                 sharedVarMap: Map[Int, String],
                                 parentProof: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
-    instantiateQuantifiedProof(parentVars, parentTypeVars, child, sharedVarMap, parentProof, Seq.empty, Subst.id, TypeVariableContext.forClause(child))
+    instantiateQuantifiedProof(parentVars, parentTypeVars, child.implicitlyBound, sharedVarMap,
+      parentProof, Seq.empty, Subst.id, TypeVariableContext.forClause(child))
 
   /** Resolve each source type scope to its target type, preserving the supplied
     * declaration order. Leo's raw substitution uses the same one-based scopes as
@@ -111,7 +117,7 @@ object SubstitutionEncoding {
     */
   private def instantiateQuantifiedProof(parentVars: Seq[(Int, Type)],
                                          parentTypeVars: Seq[Int],
-                                         child: Clause,
+                                         currentVars: Seq[(Int, Type)],
                                          sharedVarMap: Map[Int, String],
                                          parentProof: LpTerm[Level.Obj],
                                          termSubst: Seq[UniTermSubst],
@@ -127,7 +133,7 @@ object SubstitutionEncoding {
     // dependent term types; it must not determine the order of type arguments.
     val typeArgs = typeInstances.map { case (_, instance) => Arg.ExplicitTypeArg[Level.Obj](instance) }
     val instantiatedParent = if (typeArgs.nonEmpty) LpTerm.App(parentProof, typeArgs) else parentProof
-    applyTermArguments(parentVars, child.implicitlyBound, termSubst, sharedVarMap,
+    applyTermArguments(parentVars, currentVars, termSubst, sharedVarMap,
       instantiatedParent, typeInstances.toMap, typeVars)
   }
 

@@ -118,6 +118,7 @@ object ClausificationEncoding {
                                       encParent: lpClauseInst,
                                       encChild: lpClauseInst,
                                       generalizations: Seq[CnfGeneralization],
+                                      typeVars: TypeVariableContext,
                                       occupiedNames: Set[String])
 
   /** Explicit choices for controlled exports. None at the caller preserves the
@@ -138,11 +139,13 @@ object ClausificationEncoding {
   private sealed trait CnfReplayStep
   private final case class CnfTactic(script: LpProofScript) extends CnfReplayStep
 
-  /** An implication proof and the ordinary binders it needs outside the main proof. */
+  /** An implication proof closed over its type and ordinary term parameters.
+    * Pending generalized variables stay within the implication itself.
+    */
   private final case class CnfBridge(name: Name,
                                      implication: LpTerm[Level.Obj],
                                      proof: LpProofScript.Body,
-                                     ordinaryParameters: Seq[LpTerm.Var[Level.Meta]],
+                                     parameters: Seq[LpTerm.Var[Level.Meta]],
                                      kind: String, pendingVariables: Int) extends CnfReplayStep
 
   final case class CnfEncoding(scripts: Seq[LpProofScript], auxiliaryLemmas: Seq[Stmt.Definition],
@@ -189,8 +192,8 @@ object ClausificationEncoding {
     val variables = moves.map(_.corrChildVar)
 
     // further checks
-    if (moves.nonEmpty && (clauses.exists(_.typeVars.nonEmpty) || variables.exists(_._2.isPolyType)))
-      return Left(s"CNF step ${step.id}: polymorphic clausification is not encoded")
+    if (variables.exists(_._2.isPolyType))
+      return Left(s"CNF step ${step.id}: scheme-valued generalized variables are not encoded")
     if (variables.exists(_._1 <= 0) || variables.map(_._1).distinct.size != variables.size)
       return Left(s"CNF step ${step.id}: expected distinct positive generalized-variable identifiers")
     val allVariables = clauses.flatMap(_.implicitlyBound) ++ variables
@@ -210,8 +213,10 @@ object ClausificationEncoding {
     // Actual encodings
     // Include recorded variables even when vacuous, so every retained identity
     // has one name. Translation does not turn them into outer proof binders.
-    val (variableMap, encoded) = lpClauseInst.apply_to_set(clauses, variables,
-      typeVars = TypeVariableContext.forClause(step.cl))
+    // Every stage uses the final child's retained type scopes. A type absent
+    // there is specialized at ι in endpoints, binders, patterns, and applications.
+    val typeVars = TypeVariableContext.forClause(step.cl)
+    val (variableMap, encoded) = lpClauseInst.apply_to_set(clauses, variables, typeVars = typeVars)
     // split the encoded clauses into the original parent and child, and all the intermediate steps
     val (encParent, encChild) = (encoded.head, encoded(1))
     val encSteps = encoded.tail.tail
@@ -221,7 +226,7 @@ object ClausificationEncoding {
     }
     val signatureNames = (sig.termNames.valuesIterator ++ sig.typeNames.valuesIterator).map(_.local.value)
     val occupiedNames = sig.reserved ++ signatureNames ++ variableMap.values ++ enclosingNames
-    val ctx = CnfContext(step, parentProofs.head, variableMap, encParent, encChild, generalizations, occupiedNames)
+    val ctx = CnfContext(step, parentProofs.head, variableMap, encParent, encChild, generalizations, typeVars, occupiedNames)
     Out.lp_debug_info(s"CNF step ${step.id}: parent ${parents.head.id} as ${ctx.parentProof}, ${generalizations.size} generalization(s)")
     Out.lp_debug_info(s"CNF shared variable map: ${ctx.variableMap.toSeq.sortBy(_._1)}")
     Out.lp_debug_info(s"CNF translated parent: ${ctx.encParent.term}")
@@ -242,7 +247,8 @@ object ClausificationEncoding {
     * A residual source segment alternates Boolean blocks L -> R with recorded
     * generalizations Before -> After(v). Reconstruct its child backwards:
     *
-    * 1. Reorder the child parameters, then introduce only ordinary parameters.
+    * 1. Keep the child's type prefix, reorder its term suffix, then introduce
+    *    the types and ordinary terms while leaving generalized terms pending.
     * 2. For each recorded generalization, in reverse source order:
     *    a. Prove H : π (Q(V, After) ⇒ Q(V, current)) by normalizing both bodies
     *       under their pending prefixes; refine H _ restores the after-state.
@@ -269,7 +275,7 @@ object ClausificationEncoding {
         return Left(reason)
     }
 
-    // Introduce ordinary parameters while keeping generalized variables bound.
+    // Introduce types and ordinary terms while keeping generalized terms bound.
     var stage = encCnfVariablePrefix(ctx, sig, useTypedIntroduction) match {
       case Right(value) => value
       case Left(reason) =>
@@ -322,7 +328,7 @@ object ClausificationEncoding {
       if (bridge.kind == "boolean") options.standaloneBoolean else options.standaloneGeneralization
     }
     val bridgeInfo = parentStage.replay.collect { case bridge: CnfBridge =>
-      BridgeInfo(bridge.name, bridge.kind, bridge.ordinaryParameters.size,
+      BridgeInfo(bridge.name, bridge.kind, bridge.parameters.count(!_.ty.contains(LpType.LpSet)),
         bridge.pendingVariables, emitStandalone(bridge))
     }
     val auxiliaryLemmas = Vector.newBuilder[Stmt.Definition]
@@ -330,7 +336,7 @@ object ClausificationEncoding {
       case CnfTactic(script) => Seq(script)
       case bridge: CnfBridge if emitStandalone(bridge) =>
         auxiliaryLemmas += standaloneCnfBridge(bridge, useTypedIntroduction, sig)
-        Seq(cnfBridgeRefinement(bridge.name, bridge.ordinaryParameters))
+        Seq(cnfBridgeRefinement(bridge.name, bridge.parameters))
       case bridge: CnfBridge => localCnfBridgeScripts(bridge)
     }
     Right(CnfEncoding(scripts ++ closing, auxiliaryLemmas.result(), bridgeInfo))
@@ -386,9 +392,12 @@ object ClausificationEncoding {
       return Left(s"CNF step ${ctx.step.id}: non-vacuous generalized variable is absent from the child")
     if (ctx.generalizations.exists(g => g.vacuous && givenVars.exists(_._1 == g.info.corrChildVar._1)))
       return Left(s"CNF step ${ctx.step.id}: vacuous generalized variable occurs in the child")
-    if (ctx.encChild.vars.exists(_.isRight) || ctx.encChild.vars.size != givenVars.size ||
+    // Type parameters form an outer prefix. Only the dependent term suffix
+    // participates in the ordinary/pending permutation below.
+    val (typeBinders, termBinders) = ctx.encChild.metaVars.span(_.ty.contains(LpType.LpSet))
+    if (termBinders.size != givenVars.size || termBinders.exists(_.ty.contains(LpType.LpSet)) ||
       ctx.encChild.metaVars.exists(_.ty.isEmpty))
-      return Left(s"CNF step ${ctx.step.id}: expected typed monomorphic child binders")
+      return Left(s"CNF step ${ctx.step.id}: expected a type prefix followed by typed term binders")
 
     // Construct the list of variables in the desired order:
     // Keep ordinary parameters in their existing relative order, placing the
@@ -398,12 +407,12 @@ object ClausificationEncoding {
     val desired = ordinary ++ pending
 
     // Compare with given order and permute if necessary
-    val givenBinders = ctx.encChild.metaVars
-    val bindersById = givenVars.map(_._1).zip(givenBinders).toMap
+    val givenBinders = typeBinders ++ termBinders
+    val bindersById = givenVars.map(_._1).zip(termBinders).toMap
     val permutation: Seq[LpProofScript] = if (givenVars == desired) Seq.empty else {
       Out.lp_debug_info(s"CNF step ${ctx.step.id}: child variable order ${givenVars.map(_._1)}, desired order ${desired.map(_._1)}")
       // The callback accepts a proof of the same child formula with the desired prefix.
-      val desiredBinders = desired.map(variable => bindersById(variable._1))
+      val desiredBinders = typeBinders ++ desired.map(variable => bindersById(variable._1))
       val orderedType = LpType.Pi(desiredBinders, LpType.Prf(ctx.encChild.term))
       val orderedName = Name(LpSig.freshIfNeeded("ordered", ctx.occupiedNames))
       val ordered = LpTerm.Var[Level.Meta](orderedName, Some(orderedType))
@@ -420,12 +429,13 @@ object ClausificationEncoding {
         Seq(Arg.Explicit[Level.Meta](LpTerm.Wildcard[Level.Meta]())))))
     }
 
-    // Open only the ordinary block; the pending prefix remains part of the goal.
+    // Open the type prefix before its dependent ordinary terms. The pending
+    // term prefix remains part of the goal, as in monomorphic reconstruction.
     // Fix the whole remaining obligation when using the typed-hole introduction.
     val ordinaryBinders = ordinary.map(variable => bindersById(variable._1))
-    val remainingGoal = lpTermBuilder.forall(vars2Lp(pending, ctx.variableMap), ctx.encChild.term)
+    val remainingGoal = lpTermBuilder.forall(vars2Lp(pending, ctx.variableMap, ctx.typeVars), ctx.encChild.term)
     val introductions = encClauseVariableIntroduction(
-      ordinaryBinders, remainingGoal, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
+      typeBinders ++ ordinaryBinders, remainingGoal, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
     val scripts = permutation ++ introductions
     val stage = CnfStage(ctx.encChild, ordinary, pending, scripts.iterator.map(CnfTactic).toVector)
     Out.lp_debug_info(s"CNF introduced variables: ${ordinary.map(_._1)}, pending variables: ${pending.map(_._1)}")
@@ -444,16 +454,17 @@ object ClausificationEncoding {
     (name, Name(LpSig.freshIfNeeded("h", taken + name.value)))
   }
 
-  /** Retain endpoint type parameters before the ordinary term parameters.
+  /** Retain replay type parameters before the ordinary term parameters.
     * Types already specialized at ι during translation need no parameter.
     * Standalone bridges bind the remaining parameters in their own context.
     */
   private def cnfBridgeParameters(ctx: CnfContext, stage: CnfStage,
                                   before: lpClauseInst, after: lpClauseInst): Seq[LpTerm.Var[Level.Meta]] = {
     val endpointBinders = (before.metaVars ++ after.metaVars).map(binder => binder.name -> binder).toMap
-    val typeParameters = if (ctx.generalizations.isEmpty) {
-      (before.metaVars ++ after.metaVars).filter(_.ty.contains(LpType.LpSet)).distinctBy(_.name)
-    } else Seq.empty
+    // Include the retained type prefix even when a type is used only in a
+    // pending binder annotation and not in either endpoint's formula body.
+    val typeParameters = (ctx.encChild.metaVars ++ before.metaVars ++ after.metaVars)
+      .filter(_.ty.contains(LpType.LpSet)).distinctBy(_.name)
     val termParameters = stage.introducedVars.flatMap { case (id, _) =>
       endpointBinders.get(Name(ctx.variableMap(id)))
     }
@@ -471,10 +482,12 @@ object ClausificationEncoding {
     Seq(Have(bridge.name, LpType.Prf(bridge.implication), bridge.proof),
       cnfBridgeRefinement(bridge.name, Seq.empty))
 
-  /** Close a bridge over its ordinary parameters. The pending prefix is part of its implication. */
+  /** Close a bridge over its type and ordinary term parameters. The pending
+    * term prefix stays inside its implication instead of becoming an argument.
+    */
   private def standaloneCnfBridge(bridge: CnfBridge, useTypedIntroduction: Boolean,
                                   sig: LpSig): Stmt.Definition = {
-    val parameters = bridge.ordinaryParameters
+    val parameters = bridge.parameters
     val conclusion = LpType.Prf(bridge.implication)
     val ty = if (parameters.isEmpty) conclusion else LpType.Pi(parameters, conclusion)
     val introduction = encClauseVariableIntroduction(parameters, bridge.implication, useTypedIntroduction, sig)
@@ -495,7 +508,7 @@ object ClausificationEncoding {
       return Right(stage.copy(clause = earlierClause))
     }
 
-    val pendingBinders = vars2Lp(stage.pendingVars, ctx.variableMap)
+    val pendingBinders = vars2Lp(stage.pendingVars, ctx.variableMap, ctx.typeVars)
     val before = lpTermBuilder.forall(pendingBinders, earlierClause.term)
     val after = lpTermBuilder.forall(pendingBinders, stage.clause.term)
     val (bridgeName, hypothesisName) = cnfBridgeNames(ctx, "boolean", cnfBridgeTakenNames(ctx, stage))
@@ -611,7 +624,7 @@ object ClausificationEncoding {
     // Replace the whole recorded binder by a hole. Its surrounding context
     // also selects the unquantified body in the current after-state; for a
     // negative existential, the negation stays in that surrounding context.
-    val context = PatternBuilder.prepareClausePositionPattern(generalization.occurrence.position) match {
+    val context = PatternBuilder.prepareClausePositionPattern(generalization.occurrence.position, ctx.typeVars) match {
       case Right(value) => value
       case Left(reason) => return Left(s"CNF step ${ctx.step.id}: $reason")
     }
@@ -628,14 +641,14 @@ object ClausificationEncoding {
     val hole = lpTermBuilder.localObj(Name("x"))
     val bodyPattern = context.plug(RewritePattern(hole, hole))
     val prefixedPattern = stage.pendingVars.foldRight(bodyPattern.LpTerm) { case ((id, typ), body) =>
-      LogicConst.Forall(Name(ctx.variableMap(id)) -> LpType.El(type2LP(typ)), body)
+      LogicConst.Forall(Name(ctx.variableMap(id)) -> LpType.El(type2LP(typ, ctx.typeVars)), body)
     }
     val pattern = bodyPattern.copy(LpTerm = prefixedPattern)
 
     // Match the constant proposition in the goal, supplying only its binder
     // type. Reverse the equality to restore the binder, then clean up beta-redexes.
-    val rule = if (universal) EqRules.AsTerms.mkForallConst(type2LP(ty))
-      else EqRules.AsTerms.mkExistsConst(type2LP(ty))
+    val rule = if (universal) EqRules.AsTerms.mkForallConst(type2LP(ty, ctx.typeVars))
+      else EqRules.AsTerms.mkExistsConst(type2LP(ty, ctx.typeVars))
     Right(Seq(Rewrite(Some(pattern), rule, Side.Left), Try(Simplify(onlyBeta = true))))
   }
 
@@ -785,6 +798,7 @@ object ClausificationEncoding {
                                      generalizedVariable: LpTerm[Level.Obj],
                                      premiseProof: LpTerm[Level.Meta],
                                      variableMap: Map[Int, String],
+                                     typeVars: TypeVariableContext,
                                      leafHypothesisName: Name): LpTerm[Level.Meta] = {
     val leaf = plan.leaf
     val quantifier = leaf.polarity match {
@@ -793,7 +807,7 @@ object ClausificationEncoding {
     }
     // Quantifier translation preserves the outer predicate lambda and uses
     // the normal reductions inside its body.
-    val quantified = term2LP(quantifier, variableMap)
+    val quantified = term2LP(quantifier, variableMap, typeVars = typeVars)
     val predicate = quantified match {
       case LpTerm.App(_, Seq(Arg.Explicit(abstraction @ LpTerm.Lam(_, _)))) => abstraction
       case _ => throw new IllegalStateException("Expected an encoded CNF quantifier with a predicate abstraction")
@@ -812,7 +826,7 @@ object ClausificationEncoding {
         (quantified, atX, LpTerm.App[Level.Meta](hypothesis, Seq(variableArg)))
       case QuantExists =>
         val proof = LpTerm.App[Level.Meta](ND.Terms.notExists[Level.Meta],
-          Seq(Arg.ImplicitTypeArg(type2LP(leaf.quantifiedType)), Arg.Explicit(LpTerm.Obj(predicate)),
+          Seq(Arg.ImplicitTypeArg(type2LP(leaf.quantifiedType, typeVars)), Arg.Explicit(LpTerm.Obj(predicate)),
             Arg.Explicit(hypothesis), variableArg))
         (LogicConst.Not(quantified), LogicConst.Not(atX), proof)
     }
@@ -826,7 +840,7 @@ object ClausificationEncoding {
     val crossings = plan.crossings.iterator.buffered
     while (crossings.hasNext) {
       val next = crossings.next()
-      val sibling = term2LP(next.sibling, variableMap)
+      val sibling = term2LP(next.sibling, variableMap, typeVars = typeVars)
       val (initialOperands, initialIndex) = next.side match {
         case Side.Left => (List(before, sibling), 0)
         case Side.Right => (List(sibling, before), 1)
@@ -837,7 +851,7 @@ object ClausificationEncoding {
       var operands = initialOperands
       var index = initialIndex
       while (crossings.hasNext && crossings.head.connective == next.connective && crossings.head.side == Side.Right) {
-        operands = term2LP(crossings.next().sibling, variableMap) :: operands
+        operands = term2LP(crossings.next().sibling, variableMap, typeVars = typeVars) :: operands
         index += 1
       }
       val group = operands.toVector
@@ -886,7 +900,7 @@ object ClausificationEncoding {
                                          sig: LpSig,
                                          useTypedIntroduction: Boolean): CnfBridge = {
     // The orchestrator has validated the non-vacuous innermost variable.
-    val pendingBinders = vars2Lp(stage.pendingVars, ctx.variableMap)
+    val pendingBinders = vars2Lp(stage.pendingVars, ctx.variableMap, ctx.typeVars)
     val remainingBinders = pendingBinders.dropRight(1)
 
     // Before has its binder at the original site; After has the corresponding
@@ -917,7 +931,7 @@ object ClausificationEncoding {
         val premise = applyProofToVars(hypothesis, remainingBinders.map(_.name))
         val leafHypothesis = Name(LpSig.freshIfNeeded("leafHyp", taken + bridgeName.value + hypothesisName.value))
         val proof = buildCnfPointwiseProof(pointwise, pendingBinders.last, proofTermAsTacticArg(premise),
-          ctx.variableMap, leafHypothesis)
+          ctx.variableMap, ctx.typeVars, leafHypothesis)
         Seq(assumeHypothesis) ++ introduction :+ Refine(proof)
     }
     val bridge = CnfBridge(bridgeName, LogicConst.Imp(antecedent, consequent), bridgeBody.map(Left(_)),
@@ -939,16 +953,13 @@ object ClausificationEncoding {
     if (stage.clause.term != ctx.encParent.term)
       return Left(s"CNF step ${ctx.step.id}: reconstruction has not reached the parent body")
 
-    // Without generalization, instantiate the complete clause context. With
-    // generalization, the stage tracks the available term binders explicitly;
-    // use those binders rather than deriving availability from the final child.
+    // Supply types before dependent terms, using the same specialization as
+    // the reconstructed bodies. Only introduced ordinary terms are available;
+    // pending child variables must not become arguments to the parent proof.
     val parentClause = ctx.step.annotation.parents.head.cl
-    val parent = if (ctx.generalizations.isEmpty) {
-      SubstitutionEncoding.instantiateClauseProof(parentClause, ctx.step.cl, ctx.variableMap, ctx.parentProof)
-    } else {
-      SubstitutionEncoding.instantiateTermParameters(
-        parentClause.implicitlyBound, stage.introducedVars, Seq.empty, ctx.variableMap, ctx.parentProof)
-    }
+    val parent = SubstitutionEncoding.instantiateClauseProof(parentClause, ctx.step.cl,
+      ctx.variableMap, ctx.parentProof, typeContext = Some(ctx.typeVars),
+      availableTermVars = Some(stage.introducedVars))
     Out.lp_debug_info(s"CNF step ${ctx.step.id}: closing with parent ${ctx.parentProof}, available variables ${stage.introducedVars.map(_._1)}")
     Right(Seq(Refine(proofTermAsTacticArg(parent))))
   }
