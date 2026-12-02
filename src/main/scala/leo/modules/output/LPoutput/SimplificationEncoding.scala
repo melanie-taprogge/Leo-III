@@ -1,5 +1,8 @@
 package leo.modules.output.LPoutput
 
+import leo.datastructures.{Literal, Signature}
+import leo.modules.HOLSignature.{HOLDifference, HOLGreater, HOLGreaterEq, HOLLessEq}
+import leo.modules.output.LPoutput.NewLpDatastructures._
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 
 /**
@@ -11,6 +14,20 @@ import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 //todo: encode proofs properly
 
 object SimplificationEncoding {
+
+  private val arithmeticSimpRuleHeads: Set[Signature.Key] = Set(
+    HOLDifference.key,
+    HOLLessEq.key,
+    HOLGreater.key,
+    HOLGreaterEq.key
+  )
+
+  private def literalContainsArithmeticSimpHead(lit: Literal): Boolean =
+    lit.left.symbols.distinct.exists(arithmeticSimpRuleHeads) ||
+      lit.right.symbols.distinct.exists(arithmeticSimpRuleHeads)
+
+  def simplificationNeedsArithmeticTactic(before: Seq[Literal], after: Seq[Literal]): Boolean =
+    (before.iterator ++ after.iterator).exists(literalContainsArithmeticSimpHead)
 
   val allSimpRulesTermName = lpConstantTerm("applyAllSimplifications")
   val allSimpRulesWithArithmeticTermName = lpConstantTerm("applyAllSimplificationsWithArithmatic")
@@ -46,6 +63,19 @@ object SimplificationEncoding {
   val allSimpRuleWithArithmaticTactic = constructSimpTac(allSimpWithArithmeticOnceRuleApplicationStep)
   
   
+  /** New-AST form of constructSimpTac, with the same fallback and closure order. */
+  def simplificationTactic(useArithmeticTactic: Boolean): LpProofScript = {
+    import LpProofScript._
+    val tacticName = if (useArithmeticTactic) allSimpRulesWithArithmeticOnceTermName.name
+      else allSimpRulesOnceTermName.name
+    val tactic = LpTerm.Const[Level.Meta](SymRef.LP(QName.local(tacticName)))
+    val eta = LpTerm.Const[Level.Meta](SymRef.LP(QName.local(etaExpTermName.name)))
+    val hypothesis = Name("openSimpGoal")
+    val identity = LpTerm.Lam[Level.Obj]((hypothesis, None), LpTerm.Var[Level.Obj](hypothesis, None))
+    Repeat(OrElse(Eval(tactic), OrElse(Simplify(onlyBeta = true),
+      OrElse(Rewrite(None, eta, Side.Left), Refine(LpTerm.Obj(identity))))))
+  }
+
   // Idempotence and Contradiction for ∧ and ∨
 
   // 6
