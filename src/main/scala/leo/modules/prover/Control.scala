@@ -1959,12 +1959,14 @@ package inferenceControl {
         assert(Clause.unit(cl.cl))
         val lit = cl.cl.lits.head
         assert(!lit.equational)
-        val (newleft, rwUnderBinder0, addInforDefExp) = context match {
-          case Some(cache) => DefExpSimp.apply_andTrack(lit.left, cache)(sig)
+        val traced = context.map(cache => DefExpSimp.applyWithTrace(lit.left, cache)(sig))
+        val (newleft, rwUnderBinder0, addInforDefExp) = traced match {
+          case Some(expansion) => (expansion.simplified, expansion.rwUnderBinder, expansion.expanded)
           case None => DefExpSimp.apply_andTrack(lit.left)(sig)
         }
         val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), rwUnderBinder = rwUnderBinder0)
         furtherInfo.addInfoDefExp = Some(Literal(addInforDefExp, lit.polarity))
+        furtherInfo.definitionExpansionTrace = traced.map(_.trace)
         val result = AnnotatedClause(Clause(Literal(newleft, lit.polarity)), Role_Plain, InferredFrom(DefExpSimp, cl), cl.properties, furtherInfo)
         Out.trace(s"Def expansion: ${result.pretty(sig)}")
         result

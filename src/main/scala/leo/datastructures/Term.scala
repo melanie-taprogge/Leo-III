@@ -1,5 +1,6 @@
 package leo.datastructures
 
+import scala.collection.mutable.Builder
 import scala.language.implicitConversions
 
 /**
@@ -70,8 +71,12 @@ trait Term extends Pretty with Prettier {
 
   /** Internal cache path for DefExpSimp's fixed unfolding policy. The context
     * belongs to the same signature and one fixed-input-definition lifetime. */
-  private[leo] def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])
-                               (implicit sig: Signature): Term
+  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])
+                                     (implicit sig: Signature): Term =
+    δ_expand_upTo(symbs, context, Position.root, None)
+
+  private[leo] def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                               position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]])(implicit sig: Signature): Term
 
   def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term, Seq[Signature.Key])
 

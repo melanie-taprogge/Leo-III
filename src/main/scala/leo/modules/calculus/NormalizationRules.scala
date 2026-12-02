@@ -35,21 +35,35 @@ object DefExpSimp extends CalculusRule {
     Simp.normalize(t.δ_expand_upTo(symb).betaNormalize.etaExpand)
   }
 
-  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Boolean, Term) =
-    applyAndTrack(t, None)
+  final case class ExpansionResult(simplified: Term, expanded: Term, rwUnderBinder: Boolean,
+                                   trace: DefinitionExpansionTrace)
+
+  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Boolean, Term) = {
+    val symb: Set[Signature.Key] = Set(sig("?").key, sig("&").key, sig("=>").key)
+    finishExpansion(t.δ_expand_upTo(symb))
+  }
 
   final def apply_andTrack(t: Term, context: DefinitionExpansionContext)
                          (implicit sig: Signature): (Term, Boolean, Term) = {
-    context.checkSignature(sig)
-    applyAndTrack(t, Some(context))
+    val result = applyWithTrace(t, context)
+    (result.simplified, result.rwUnderBinder, result.expanded)
   }
 
-  private def applyAndTrack(t: Term, context: Option[DefinitionExpansionContext])
-                           (implicit sig: Signature): (Term, Boolean, Term) = {
+  final def applyWithTrace(t: Term, context: DefinitionExpansionContext)
+                         (implicit sig: Signature): ExpansionResult = {
+    context.checkSignature(sig)
     val symb: Set[Signature.Key] = Set(sig("?").key, sig("&").key, sig("=>").key)
-    val expandedTerm = t.δ_expand_upTo(symb, context).betaNormalize.etaExpand
-    val (simplifiedTerm, simpInfo) = Simp.normalize_rwUnderBinder(expandedTerm)
-    (simplifiedTerm, simpInfo,expandedTerm)
+    val uses = Vector.newBuilder[DefinitionUse]
+    val raw = t.δ_expand_upTo(symb, Some(context), Position.root, Some(uses))
+    val trace = DefinitionExpansionTrace(t, uses.result())
+    val (simplified, rwUnderBinder, expanded) = finishExpansion(raw)
+    ExpansionResult(simplified, expanded, rwUnderBinder, trace)
+  }
+
+  private def finishExpansion(raw: Term)(implicit sig: Signature): (Term, Boolean, Term) = {
+    val expanded = raw.betaNormalize.etaExpand
+    val (simplified, rwUnderBinder) = Simp.normalize_rwUnderBinder(expanded)
+    (simplified, rwUnderBinder, expanded)
   }
 
   final def apply(cl: Clause)(implicit sig: Signature): Clause = {

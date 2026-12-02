@@ -8,6 +8,7 @@ import leo.datastructures._
 import leo.modules.myAssert
 
 import scala.annotation.tailrec
+import scala.collection.mutable.Builder
 import scala.language.implicitConversions
 import scala.ref.WeakReference
 
@@ -125,6 +126,7 @@ protected[datastructures] sealed abstract class TermImpl(protected[TermImpl] var
   final lazy val numbers: Multiset[Term] = {
     import leo.datastructures.Term.{:::>, TypeLambda, ∙}
     import scala.annotation.tailrec
+import scala.collection.mutable.Builder
 
     @tailrec
     def collect(todo: List[Term], acc: Multiset[Term]): Multiset[Term] = {
@@ -205,22 +207,28 @@ protected[impl] final case class Root(hd: Head, args: Spine) extends TermImpl {
   override def δ_expandable(implicit sig: Signature): Boolean = hd.defExpandable(sig) || args.δ_expandable(sig)
   override def δ_expand(rep: Int)(implicit sig: Signature): Term = mkRedex(hd.defExpand(rep)(sig), args.δ_expand(rep)(sig))
   override def δ_expand(implicit sig: Signature): Term = mkRedex(hd.defExpand(sig), args.δ_expand(sig))
-  override private[leo] def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(implicit sig: Signature): Term = hd match {
+  override private[leo] def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                                         position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]])(implicit sig: Signature): Term = hd match {
     case Atom(key,_) if !symbs.contains(key) => {
       val meta = sig(key)
       if (meta.hasDefn && !meta._defn.symbols.contains(key) && !isPropSet(Signature.PropSkolemConstant, meta.flag)) {
-        val expandedBody = context match {
-          case Some(cache) => cache.expandedBody(key, meta._defn) {
-            meta._defn.δ_expand_upTo(symbs, context)(sig)
-          }
-          case None => meta._defn.δ_expand_upTo(symbs, context)(sig)
+        context match {
+          case Some(cache) =>
+            val entry = cache.expandedDefinition(key, meta._defn) { bodyUses =>
+              meta._defn.δ_expand_upTo(symbs, context, Position.root, Some(bodyUses))(sig)
+            }
+            uses.foreach(_ += DefinitionUse(entry, if (args == SNil) position else position.headPos))
+            val expandedArgs = args.δ_expand_upTo(symbs, context, position, uses, 1)(sig)
+            mkRedex(entry.expanded, expandedArgs)
+          case None =>
+            mkRedex(meta._defn.δ_expand_upTo(symbs, context, Position.root, None)(sig),
+              args.δ_expand_upTo(symbs, context, position, None, 1)(sig))
         }
-        mkRedex(expandedBody, args.δ_expand_upTo(symbs, context)(sig))
       } else {
-        mkRoot(hd, args.δ_expand_upTo(symbs, context)(sig))
+        mkRoot(hd, args.δ_expand_upTo(symbs, context, position, uses, 1)(sig))
       }
     }
-    case _ => mkRoot(hd, args.δ_expand_upTo(symbs, context)(sig))
+    case _ => mkRoot(hd, args.δ_expand_upTo(symbs, context, position, uses, 1)(sig))
   }
 
   override def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term, Seq[Signature.Key]) = hd match {
@@ -432,7 +440,13 @@ protected[impl] case class Redex(body: Term, args: Spine) extends TermImpl {
   final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(sig) || args.δ_expandable(sig)
   final def δ_expand(rep: Int)(implicit sig: Signature): Redex = mkRedex(body.δ_expand(rep)(sig), args.δ_expand(rep)(sig))
   final def δ_expand(implicit sig: Signature): Redex = mkRedex(body.δ_expand(sig), args.δ_expand(sig))
-  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(implicit sig: Signature): Term = mkRedex(body.δ_expand_upTo(symbs, context)(sig), args.δ_expand_upTo(symbs, context)(sig))
+  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                                      position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]])(implicit sig: Signature): Term = {
+    val headPosition = if (uses.isDefined) position.headPos else position
+    val expandedBody = body.δ_expand_upTo(symbs, context, headPosition, uses)(sig)
+    val expandedArgs = args.δ_expand_upTo(symbs, context, position, uses, 1)(sig)
+    mkRedex(expandedBody, expandedArgs)
+  }
 
   final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term, Seq[Signature.Key]) = {
     val (expBody, expSymolsBody) = body.δ_expand_andTrack_upTo(symbs)(sig)
@@ -541,7 +555,10 @@ protected[impl] case class TermAbstr(typ: Type, body: Term) extends TermImpl {
   final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(sig)
   final def δ_expand(rep: Int)(implicit sig: Signature): TermImpl = mkTermAbstr(typ, body.δ_expand(rep)(sig))
   final def δ_expand(implicit sig: Signature): TermImpl = mkTermAbstr(typ, body.δ_expand(sig))
-  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(implicit sig: Signature): Term = mkTermAbstr(typ, body.δ_expand_upTo(symbs, context)(sig))
+  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                                      position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]])(implicit sig: Signature): Term =
+    mkTermAbstr(typ, body.δ_expand_upTo(symbs, context,
+      if (uses.isDefined) position.abstrPos else position, uses)(sig))
 
   final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term,Seq[Signature.Key]) = {
     val (expBody, expSymolsBody) = body.δ_expand_andTrack_upTo(symbs)(sig)
@@ -664,7 +681,10 @@ protected[impl] case class TypeAbstr(body: Term) extends TermImpl {
   final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(sig)
   final def δ_expand(rep: Int)(implicit sig: Signature): TermImpl = mkTypeAbstr(body.δ_expand(rep)(sig))
   final def δ_expand(implicit sig: Signature): TermImpl = mkTypeAbstr(body.δ_expand(sig))
-  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(implicit sig: Signature): Term = mkTypeAbstr(body.δ_expand_upTo(symbs, context)(sig))
+  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                                      position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]])(implicit sig: Signature): Term =
+    mkTypeAbstr(body.δ_expand_upTo(symbs, context,
+      if (uses.isDefined) position.abstrPos else position, uses)(sig))
 
   final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term,Seq[Signature.Key]) = {
     val (expBody, expSymolsBody) = body.δ_expand_andTrack_upTo(symbs)(sig)
@@ -729,7 +749,8 @@ protected[impl] case class TermClos(term: Term, σ: (Subst, Subst)) extends Term
   def δ_expandable(implicit sig: Signature) = false // TODO
   def δ_expand(rep: Int)(implicit sig: Signature) = ???
   def δ_expand(implicit sig: Signature) = ???
-  private[leo] def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(implicit sig: Signature): Term = ???
+  private[leo] def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                               position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]])(implicit sig: Signature): Term = ???
 
   def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term,Seq[Signature.Key]) = ???
 
@@ -970,7 +991,10 @@ protected[impl] sealed abstract class Spine extends Pretty with Prettier {
   def δ_expand(sig: Signature): Spine
   final def δ_expand_upTo(symbs: Set[Signature.Key])(sig: Signature): Spine =
     δ_expand_upTo(symbs, None)(sig)
-  def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(sig: Signature): Spine
+  final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(sig: Signature): Spine =
+    δ_expand_upTo(symbs, context, Position.root, None, 1)(sig)
+  def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                   position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]], index: Int)(sig: Signature): Spine
 
   def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature): (Spine, Seq[Signature.Key])
 
@@ -1025,7 +1049,8 @@ protected[impl] case object SNil extends Spine {
   @inline final def δ_expandable(sig: Signature) = false
   @inline final def δ_expand(rep: Int)(sig: Signature) = SNil
   @inline final def δ_expand(sig: Signature) = SNil
-  @inline final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(sig: Signature) = SNil
+  @inline final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                                 position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]], index: Int)(sig: Signature) = SNil
 
   @inline final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature) = (SNil, Seq.empty)
 
@@ -1096,7 +1121,11 @@ protected[impl] case class App(hd: Term, tail: Spine) extends Spine {
   @inline final def δ_expandable(sig: Signature): Boolean = hd.δ_expandable(sig) || tail.δ_expandable(sig)
   @inline final def δ_expand(rep: Int)(sig: Signature): Spine = cons(Left(hd.δ_expand(rep)(sig)), tail.δ_expand(rep)(sig))
   @inline final def δ_expand(sig: Signature): Spine = cons(Left(hd.δ_expand(sig)), tail.δ_expand(sig))
-  @inline final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(sig: Signature): Spine = cons(Left(hd.δ_expand_upTo(symbs, context)(sig)), tail.δ_expand_upTo(symbs, context)(sig))
+  @inline final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                                 position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]], index: Int)(sig: Signature): Spine =
+    cons(Left(hd.δ_expand_upTo(symbs, context,
+      if (uses.isDefined) position.argPos(index) else position, uses)(sig)),
+      tail.δ_expand_upTo(symbs, context, position, uses, index + 1)(sig))
 
   @inline final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature): (Spine, Seq[Signature.Key]) = {
     val (expHd, expSymolsHd) = hd.δ_expand_andTrack_upTo(symbs)(sig)
@@ -1181,7 +1210,9 @@ protected[impl] case class TyApp(hd: Type, tail: Spine) extends Spine {
   @inline final def δ_expandable(sig: Signature): Boolean = tail.δ_expandable(sig)
   @inline final def δ_expand(rep: Int)(sig: Signature): Spine = cons(Right(hd), tail.δ_expand(rep)(sig))
   @inline final def δ_expand(sig: Signature): Spine = cons(Right(hd), tail.δ_expand(sig))
-  @inline final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(sig: Signature): Spine = cons(Right(hd), tail.δ_expand_upTo(symbs, context)(sig))
+  @inline final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                                 position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]], index: Int)(sig: Signature): Spine =
+    cons(Right(hd), tail.δ_expand_upTo(symbs, context, position, uses, index + 1)(sig))
 
   @inline final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature): (Spine,Seq[Signature.Key]) = {
     val (expTail, expSymbolsTail) = tail.δ_expand_andTrack_upTo(symbs)(sig)
@@ -1252,7 +1283,8 @@ protected[impl] case class SpineClos(sp: Spine, s: (Subst, Subst)) extends Spine
   final def δ_expandable(sig: Signature) = false // TODO
   final def δ_expand(rep: Int)(sig: Signature) = ???
   final def δ_expand(sig: Signature) = ???
-  final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])(sig: Signature) = ???
+  final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
+                         position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]], index: Int)(sig: Signature) = ???
 
   final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature) = ???
 

@@ -240,6 +240,24 @@ case class AddInfoPara(withClause: Clause,
                        withLiteralInfo: Seq[LiteralInfo],
                        intoLiteralInfo: Seq[LiteralInfo])
 
+/** One definition use at its symbol atom in the enclosing trace's original source.
+  * Positions are Leo positions, including type-argument slots in application spines.
+  */
+final case class DefinitionUse(entry: ExpandedDefinition, position: Position)
+
+/** Uses follow the existing expansion traversal: head before arguments, with
+  * arguments visited left to right. Inserted bodies have their own source traces.
+  * Replay preserves source structure and normalizes only after all replacements.
+  */
+final case class DefinitionExpansionTrace(source: Term, uses: Vector[DefinitionUse])
+
+/** Shared generic body after beta normalization and eta expansion, without
+  * simplification. Its source trace retains the immutable dependency closure.
+  */
+final case class ExpandedDefinition(symbol: Signature.Key,
+                                    sourceTrace: DefinitionExpansionTrace,
+                                    expanded: Term)
+
 /** Exact occurrence changed by one application of a rewrite rule. */
 case class RewriteOccurrence(literalIndex: Int,
                              side: Literal.Side,
@@ -376,6 +394,8 @@ case class FurtherInfo (val addInfoSimpRule: Option[String] = None,
   var addInfoEqFac: Option[AddInfoEqFac] = None
   var para: Option[AddInfoPara] = None
   var addInfoDefExp:Option[Literal] = None
+  /** Source unfolding uses and immutable dependency entries; None means unrecorded. */
+  var definitionExpansionTrace: Option[DefinitionExpansionTrace] = None
   var addInfoUniRule: (String,(Literal,Literal)) = ("",(Literal(LitFalse(),false),Literal(LitFalse(),false))) // todo for now I am doing it this way but maybe if i do not need this for other rules as well it would be better to use tuples
   //var addInfoUni: (Seq[(Int,Any,Int,Map[Int,String])],Seq[(Int,Any)]) = (Seq.empty,Seq.empty)
   var addInfoUni: AddInfoUni = AddInfoUni()
