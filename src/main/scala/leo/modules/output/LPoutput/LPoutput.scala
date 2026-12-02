@@ -9,7 +9,7 @@ import leo.modules.output.LPoutput.LpLibs.ND.Terms
 import leo.modules.prover.LocalState
 import leo.modules.{numbersInProof, saturatedUserSignature, symbolsInProof, typeSymbolsInProof}
 import leo.modules.output.LPoutput.OldLpDatastructures.Encodings._
-import leo.modules.output.LPoutput.OldLpDatastructures.LPSignature.{lpDne, tempLib, tempLibDeps}
+import leo.modules.output.LPoutput.OldLpDatastructures.LPSignature.lpDne
 import leo.modules.output.LPoutput.ClausificationEncoding.{encCnf, encCnfConj, encSkolem, useReflectiveCnfBooleanBridges}
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 import leo.modules.output.LPoutput.ModularProofEncoding._
@@ -67,9 +67,6 @@ object LPoutput {
   val nameFormulaeFile = "Formulae"
   val abbreviationFormulaeFileNoDot = "F"
   val abbreviationFormulaeFile = if (outputSingleFile) "" else abbreviationFormulaeFileNoDot + "."
-
-  val nameTempFile = "UserTactic"
-  val customUserTacFile = false
 
   val setBuiltins = true
 
@@ -1087,9 +1084,6 @@ object LPoutput {
       s"// admitted_steps: ${stepCounts.admitted}"
     ).mkString("", "\n", "\n\n")
 
-    val tempLibStr: String = if (customUserTacFile) s"${nameLpOutputFolder}.${nameTempFile}" else s"${nameLeoIIILPlib}.${leoSimpTacticFile}"
-
-
     // create a folder for the lambdapi package
     // Create the output directory if it doesn't exist
     if (!outputSingleFile){
@@ -1111,14 +1105,7 @@ object LPoutput {
     var additions = ""
     val singleProof: mutable.StringBuilder = new StringBuilder()
 
-    if (!outputSingleFile) {
-      if (customUserTacFile){
-        val tempFilePath = lpOutputPath.resolve(s"$nameTempFile.lp")
-        val wholeTempLib = tempLibDeps + tempLib
-        Files.write(tempFilePath, wholeTempLib.getBytes(StandardCharsets.UTF_8))
-      }
-    } //else singleProof.append(tempLib)
-    additions = additions + s"require open $tempLibStr;\n"
+    additions = additions + s"require open $simpTacLibStr;\n"
     additions = additions + "require open Leo-III-lambdapi-lib.Miniscoping;\n"
 
     if (signatureFileSB.length != 0) {

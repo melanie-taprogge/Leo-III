@@ -12,7 +12,7 @@ object EqRules {
 
     // ** Names as Strings
     // Simplifications of PropExt.lp in Standard Library
-    private val negEq_idem = "¬=_irrefl"
+    private val negEq_idem = "¬refl=⊥"
     private val orBot = "∨⊥"
     private val eqTop = "=⊤"
     private val topEq = "⊤="

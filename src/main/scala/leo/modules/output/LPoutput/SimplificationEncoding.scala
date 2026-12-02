@@ -110,7 +110,7 @@ object SimplificationEncoding {
   // 20
   /** Rule (T : Set) (x : τ T): (π ((x = x) = ⊤)) */
   case object lpSimp_eq_idem extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("=_refl")
+    override def name: lpConstantTerm = lpConstantTerm("refl=⊤")
     def instanciate(ty: lpOlType, term: Option[lpOlTerm]): lpFunctionApp = {
       val args = if (term.isDefined) Seq(ty, term.get) else Seq(ty)
       lpFunctionApp(name, args)
@@ -120,7 +120,7 @@ object SimplificationEncoding {
   // 21
   /** Rule (T : Set) (x : τ T): π (¬ (x = x) = ⊥) */
   case object lpSimp_negEq_idem extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬=_irrefl")
+    override def name: lpConstantTerm = lpConstantTerm("¬refl=⊥")
 
     def instanciate(ty: lpOlType, term: Option[lpOlTerm]):lpFunctionApp ={
       val args = if (term.isDefined) Seq(ty, term.get) else Seq(ty)
@@ -143,7 +143,7 @@ object SimplificationEncoding {
   // 24
   /** Rule (x : τ o): π (¬(x = ⊤) = ¬ x) */
   case object lpSimp_negEqTop extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬=⊤")
+    override def name: lpConstantTerm = lpConstantTerm("≠⊤")
 
     def origLit(x0: lpOlTerm): (lpOlTerm, lpOlTerm, lpOlTerm) = (lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype.lift2Poly, x0, lpOlTop)), x0, lpOlTop)
 
@@ -166,7 +166,7 @@ object SimplificationEncoding {
   // 28
   /** Rule (x : τ o): π (¬ (x = ⊥) = x) */
   case object lpSimp_negEqBot extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬=⊥")
+    override def name: lpConstantTerm = lpConstantTerm("≠⊥")
     
   }
 
@@ -175,7 +175,7 @@ object SimplificationEncoding {
   // 30
   /** Rule (x : τ o): π ((¬ x = ⊤) = ¬ x) */
   case object lpSimp_notEqTop extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("neg=⊤")
+    override def name: lpConstantTerm = lpConstantTerm("=⊤")
 
     def origLit(x0: lpOlTerm): (lpOlTerm, lpOlTerm, lpOlTerm) = (lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype.lift2Poly, lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop), lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop)
 
@@ -184,7 +184,7 @@ object SimplificationEncoding {
   // 32
   /** Rule (x : τ o): π (¬(¬ x = ⊤) = x) */
   case object lpSimp_negNotEqTop extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬neg=⊤")
+    override def name: lpConstantTerm = lpConstantTerm("¬≠⊤")
 
     def origLit(x0: lpOlTerm): (lpOlTerm, lpOlTerm, lpOlTerm) = (lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype.lift2Poly, lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop)), lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop)
   }
@@ -193,7 +193,7 @@ object SimplificationEncoding {
   /** Rule (x : τ o):π (¬(¬ x = ⊥) = ¬ x) */
   case object lpSimp_negNotEqBot extends lpNameRef {
     // π (¬(¬ x = ⊥) = ¬ x)
-    override def name: lpConstantTerm = lpConstantTerm("¬neg=⊥")
+    override def name: lpConstantTerm = lpConstantTerm("¬≠⊥")
     
   }
 
