@@ -10,8 +10,6 @@ import leo.modules.output.LPoutput.AccessoryRules._
 import leo.modules.output.LPoutput.lpInferenceRuleEncoding._
 import leo.modules.output.LPoutput.SimplificationEncoding._
 import leo.modules.calculus.Simp.normalize
-import leo.modules.output.LPoutput.LPoutput.abbreviationFormulaeFile
-import leo.modules.saturatedUserSignature
 
 import scala.collection.mutable
 
@@ -21,20 +19,6 @@ import scala.collection.mutable
   */
 
 object ModularProofEncoding {
-
-  private val arithmeticSimpRuleHeads: Set[Signature.Key] = Set(
-    HOLDifference.key,
-    HOLLessEq.key,
-    HOLGreater.key,
-    HOLGreaterEq.key
-  )
-
-  private def literalContainsArithmeticSimpHead(lit: Literal): Boolean =
-    lit.left.symbols.distinct.exists(arithmeticSimpRuleHeads) ||
-      lit.right.symbols.distinct.exists(arithmeticSimpRuleHeads)
-
-  private def simplificationNeedsArithmeticTactic(before: Seq[Literal], after: Seq[Literal]): Boolean =
-    (before.iterator ++ after.iterator).exists(literalContainsArithmeticSimpHead)
 
   ////////////////////////////////////////////////////////////////
   ////////// Additional Leo-III Inferences
@@ -153,67 +137,6 @@ object ModularProofEncoding {
       case lpOlBoundTerm(`lpOlForAll`,v0,t0) =>
         findBeginningVariables(t0, accVars ++ v0)
       case _ => (t, accVars)
-    }
-  }
-
-  def EncDefExSimp(child: ClauseProxy, parent: ClauseProxy, defRuleDefined: Boolean, additionalInfoSimp: Boolean, reducedTerm0: Option[Literal], applyAllDefsTacName: String, parentNameLpEnc: lpTerm, sig: Signature):(Seq[lpProofScriptStep],Option[String]) = {
-
-    // Encoding of the application of the EP rule defexp_and_simp_and_etaexpand (Definition expansion)
-    // The modular proof script can consist of the following steps:
-    // 1. If definitions are defined, exhausitively apply them using rewrite
-    // 2. If simplifications were applies, verify them using the encoding of (SIMP)
-    // 3. Refine with the last step
-
-    // todo: test if we also need to handle <=> and <~> specifically
-
-    // cosntruct the tactic applying all the occuring definitions val sName = lpEscapeName(symbol.name, sig, false)
-    val allSymbols = saturatedUserSignature(Clause.symbols(parent.cl).distinct)(sig)
-    val keysWithDefn = allSymbols.filter(k => sig(k).hasDefn).toList
-    val allDefs = keysWithDefn.map(key => s"${lpEscapeName(sig.apply(key).name, sig, false)}_def") //todo: have a unified name generation method for def file generation and this
-
-
-    if(keysWithDefn.length <= 5){
-
-      val (encParent,encChild, _, _) =  initialEncUnclausified(parent.cl, child.cl, sig)
-      Out.lp_debug_info(s"Encoding defExSimp of ${encParent.pretty} to ${encChild.pretty}")
-      val reducedTerm = if (reducedTerm0.isDefined) reducedTerm0.get else throw new Exception(s"LP-Encoding: Trying to encode DefExSimp but reduced Term derived by Leo-III is not defined")
-      val encExpTerm = term2LP(asTerm(reducedTerm),Map.empty,sig,Set(),false)._1
-      Out.lp_debug_info(s"parent: ${Clause.asTerm(parent.cl)}")
-      Out.lp_debug_info(s"expanded term: ${asTerm(reducedTerm)}")
-      Out.lp_debug_info(s"child: ${child.cl}")
-
-      //Out.lp_debug_info(s"Contains <= ? ${parent.cl.lits.flatMap(symbols(_)).contains(sig("<=").key)}")
-
-      val (defExpStep, appliedParent) : (Seq[lpProofScriptStep],lpTerm) =
-        if (allDefs.nonEmpty){
-          val haveStepName = "defExpStep"
-          val assumptionName = lpConstantTerm("h")
-          val applyParentToStep = lpFunctionApp(lpConstantTerm(haveStepName),Seq(parentNameLpEnc))
-          //val applyDefExp = Seq(lpEval(lpOlConstantTerm(applyAllDefsTacName)))
-          val allDefsInRW = allDefs.map(defName => lpRewrite(None, lpOlConstantTerm(s"${abbreviationFormulaeFile}" + defName)).olUsrTac)
-          val applyAllDefsTact: lpProofScriptStep = lpRepeat(allDefsInRW.reduceRight((r1: lpProofScriptStep, r2: lpProofScriptStep) => lpTacBinaryConnectiveTerm(lpOrElseTac, r1, r2))).asUserTac
-          val applyDefExp = Seq(lpEval(applyAllDefsTact))
-          val (assumeStep, refineStepHave): (lpAssume, lpRefine) = {
-            (lpAssume(Seq(assumptionName)), lpRefine(assumptionName))
-          }
-          (Seq(lpImpHaveStepConstructor(haveStepName, Seq(), encParent, encExpTerm,(applyDefExp ++ Seq(assumeStep,refineStepHave)))),applyParentToStep)
-        }else (Seq(),parentNameLpEnc)
-
-      val (maybeSimpStep, refineName) : (Seq[lpHave],lpTerm) = if (encExpTerm != encChild){
-        // Use the encoding of formula simplification to generate the proofs
-        // We only need the exhaustive simplification step, as the implicit transformations will only occur when operating on literals
-        val needsArithmeticTactic = simplificationNeedsArithmeticTactic(Seq(reducedTerm), child.cl.lits)
-        val (simpStep, simpStepName) = encSimpProofSubstep(Seq.empty, encExpTerm, encChild, useArithmeticTactic = needsArithmeticTactic)
-        (Seq(simpStep), lpFunctionApp(lpConstantTerm(simpStepName),Seq(appliedParent)))
-      }else (Seq(), appliedParent)
-
-      val refineStep = lpRefine(refineName)
-
-      ((defExpStep ++ maybeSimpStep) :+ refineStep, None)
-
-    }else{
-      Out.lp_debug_info(s"Skipping DefExp with more than 20 definitions (${keysWithDefn.length})")
-      (Seq(), Some("Skipping DefExp with more than 50 definitions"))
     }
   }
 

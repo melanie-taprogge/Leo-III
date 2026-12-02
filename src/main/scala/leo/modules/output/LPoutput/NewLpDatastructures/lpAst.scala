@@ -172,6 +172,8 @@ object LpProofScript {
   final case class Simplify(unfold: Seq[Name] = Seq.empty, onlyBeta: Boolean = false) extends LpProofScript
   /** Repeat a given tactic until the goal is resolved or does not change anymore */
   final case class Repeat(step: LpProofScript) extends LpProofScript
+  /** Try the second tactic only if the first fails. */
+  final case class OrElse(first: LpProofScript, second: LpProofScript) extends LpProofScript
   /** Evaluate a tactic defined in the term language of Lambdapi */
   final case class Eval(tactic: LpTerm[Level.Meta]) extends LpProofScript
 

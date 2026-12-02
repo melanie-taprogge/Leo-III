@@ -450,11 +450,13 @@ object LPoutput {
         }
 
         case leo.modules.calculus.DefExpSimp => replayWith() {
-          //throw new Exception(s"expanded defs: ${cl.furtherInfo.addInfoDefExp}")
-          // todo: eta expansion
-          val (proofSteps, cantENcode) = EncDefExSimp(cl, cl.annotation.parents.head, st.defRuleDefined, cl.furtherInfo.rwUnderBinder, cl.furtherInfo.addInfoDefExp, applyAllDefsTacName0, parentInLpEncID.head, sig.orig)
-          if (!cantENcode.isDefined) st.etaExpFlag = true
-          (toProofStepOld(cl, encStep, "DefExpand", lpProofScript(proofSteps), cantENcode),outputInfo)
+          DefExpSimpEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig) match {
+            case EncodeResult.Encoded(scripts) =>
+              st.etaExpFlag = true
+              (toProofStepOld(cl, encStep, "DefExpand", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) =>
+              (toProofStepOld(cl, encStep, "DefExpand", Left(Seq.empty), Some(reason)), outputInfo)
+          }
         }
 
         case leo.modules.calculus.Simp => replayWith(
