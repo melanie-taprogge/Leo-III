@@ -563,83 +563,116 @@ object LPoutput {
 
     // Create the makefile
     val makefileContent =
-      s"""|.POSIX:
-          |.SUFFIXES:
+      """|# Individual proof package: the same LP -> DK -> Rocq workflow as the libraries.
+          |.DEFAULT_GOAL := check
+          |.DELETE_ON_ERROR:
           |
-          |.PHONY: default
-          |default: lpo
+          |-include translation.mk
+          |# Optional development overrides. With neither set, use installed LP packages
+          |# and discover the native translation bundles through Rocq.
+          |STDLIB ?=
+          |LEOLIB ?=
+          |LAMBDAPI ?= lambdapi
+          |ROCQ ?= rocq
+          |ROCQCHK ?= rocqchk
+          |export LC_ALL := en_US.UTF-8
           |
-          |LP := $$(wildcard $nameSignatureFile.lp) \\
-          |      $$(wildcard $nameFormulaeFile.lp) \\
-          |      $$(filter-out $nameSignatureFile.lp $nameFormulaeFile.lp $proofFileName.lp encoding.lp mappings.lp,$$(wildcard *.lp)) \\
-          |      $$(wildcard $proofFileName.lp)
+          |LP_MAPS = $(if $(strip $(STDLIB)),--map-dir=Stdlib:$(abspath $(STDLIB))) $(if $(strip $(LEOLIB)),--map-dir=Leo-III-lambdapi-lib:$(abspath $(LEOLIB)))
+          |SOURCE_ROOT := $(shell sed -n 's/^root_path[[:space:]]*=[[:space:]]*//p' lambdapi.pkg)
+          |LPFILES := $(filter-out encoding.lp mapping.lp mappings.lp renaming.lp,$(wildcard *.lp))
+          |PREPARED := $(addprefix rocq/,$(LPFILES))
+          |DKFILES := $(PREPARED:%.lp=%.dk)
+          |VFILES := $(PREPARED:%.lp=%.v)
+          |CONFIG := Makefile $(wildcard translation.mk)
           |
-          |LPO := $$(LP:%.lp=%.lpo)
-          |.PHONY: lpo
-          |lpo: $$(LPO)
+          |.PHONY: help check libraries lp dk v vo rocq rocq-check clean
+          |help:
+          |	@printf '%s\n' 'make check      Check the original LP package against STDLIB and LEOLIB.' 'make rocq       Build library dependencies, export and compile this package.' 'make rocq-check Independently kernel-check the compiled package.' 'Installed libraries are discovered automatically; STDLIB/LEOLIB optionally select source checkouts.' 'Generated files live in rocq/. Boolean bridges are checked by native Rocq reflection.'
           |
-          |.PHONY: clean-lpo
-          |clean-lpo:
-          |\t-find . -name '*.lpo' -delete
+          |check:
+          |	$(LAMBDAPI) check -v 0 $(LP_MAPS) $(LPFILES)
           |
-          |%.lpo: %.lp
-          |\tlambdapi check --gen-obj $$<
+          |clean:
+          |	rm -rf rocq
           |
-          |.PHONY: install
-          |install: $pkgFileName $$(LP)
-          |\tfor f in $$(LP); do \\
-          |\t  lambdapi check --gen-obj "$$$$f"; \\
-          |\t  obj=$$$${f%.lp}.lpo; \\
-          |\t  lambdapi install $pkgFileName "$$$$f" "$$$$obj"; \\
-          |\tdone
+          |# LP-only checking/help/clean must not require Rocq to be installed.
+          |ifneq ($(filter rocq rocq-check libraries lp dk v vo rocq/%,$(MAKECMDGOALS)),)
+          |ROCQ_WHERE := $(shell $(ROCQ) c -where 2>/dev/null)
+          |ifeq ($(strip $(ROCQ_WHERE)),)
+          |$(error Rocq is unavailable; put it on PATH before using Rocq targets)
+          |endif
+          |empty :=
+          |space := $(empty) $(empty)
+          |ROCQ_ROOTS := $(if $(strip $(ROCQ_LIB_ROOT)),$(ROCQ_LIB_ROOT),$(subst :,$(space),$(ROCQPATH)) $(ROCQ_WHERE)/user-contrib)
+          |find_bundle = $(firstword $(foreach root,$(ROCQ_ROOTS),$(if $(wildcard $(root)/$(1)/$(2)),$(root)/$(1))))
+          |STD_ROCQ := $(if $(strip $(STDLIB)),$(abspath $(STDLIB)/rocq),$(call find_bundle,Lambdapi,encoding.lp))
+          |LEO_ROCQ := $(if $(strip $(LEOLIB)),$(abspath $(LEOLIB)/rocq),$(call find_bundle,Leo,mapping.lp))
+          |ifeq ($(strip $(STD_ROCQ)),)
+          |$(error No installed Lambdapi Rocq bundle found; install the stdlib Rocq package, set ROCQ_LIB_ROOT/ROCQPATH, or provide STDLIB=<source-checkout>)
+          |endif
+          |ifeq ($(strip $(LEO_ROCQ)),)
+          |$(error No installed Leo Rocq bundle found; install the Leo Rocq package, set ROCQ_LIB_ROOT/ROCQPATH, or provide LEOLIB=<source-checkout>)
+          |endif
+          |STDMODULES = $(filter-out encoding mapping renaming,$(basename $(notdir $(wildcard $(STD_ROCQ)/*.lp))))
+          |LEOMODULES := EPrules CNFeq MetaTheorems Miniscoping TptpArithmatic misc CNFCore
+          |EXPORT = $(LAMBDAPI) export -w -v 0 -o stt_rocq --encoding $(STD_ROCQ)/encoding.lp --mapping $(LEO_ROCQ)/mapping.lp
           |
-          |.PHONY: uninstall
-          |uninstall: $pkgFileName
-          |\tlambdapi uninstall $pkgFileName
+          |libraries:
+          |	@$(if $(strip $(STDLIB)),$(MAKE) -C $(STD_ROCQ),test -r "$(STD_ROCQ)/mapping.vo" || { echo 'Installed stdlib Rocq modules are missing; reinstall its Rocq bundle.' >&2; exit 1; })
+          |	@$(if $(strip $(LEOLIB)),$(MAKE) -C $(LEO_ROCQ) STDLIB=$(STD_ROCQ),test -r "$(LEO_ROCQ)/CNFReflection.vo" || { echo 'Installed Leo Rocq modules are missing; reinstall its Rocq bundle.' >&2; exit 1; })
           |
-          |DK := $$(LP:%.lp=%.dk)
+          |$(LEO_ROCQ)/mapping.lp $(LEO_ROCQ)/renaming.lp: | libraries
+          |	@test -f $@
           |
-          |.PHONY: dk
-          |dk: $$(DK)
+          |rocq/lambdapi.pkg: lambdapi.pkg $(CONFIG)
+          |	@mkdir -p rocq
+          |	@printf '%s\n' 'package_name = proof-rocq' 'root_path = Proof' > $@
           |
-          |%.dk: %.lp
-          |\t-find . -name '*.lpo' -delete
-          |\tlambdapi export -o dk $$< > $$@
+          |$(PREPARED): rocq/%.lp: %.lp $(CONFIG)
+          |	@mkdir -p rocq
+          |	sed -e 's/^\([[:space:]]*\)opaque /\1/' -e 's/Stdlib\./Lambdapi./g' -e 's/Leo-III-lambdapi-lib\./Leo./g' -e 's/$(SOURCE_ROOT)\./Proof./g' -e 's/\.Set\([ ;]\)/.Sets\1/' -e 's/\.Prop\([ ;]\)/.Props\1/' $< > $@
           |
-          |.PHONY: clean-dk
-          |clean-dk: clean-dko
-          |\t-find . -name '*.dk' -delete
+          |lp: rocq/lambdapi.pkg $(PREPARED)
           |
-          |DKO := $$(DK:%.dk=%.dko)
+          |$(DKFILES): rocq/%.dk: rocq/%.lp $(PREPARED) rocq/lambdapi.pkg | libraries
+          |	cd rocq && $(LAMBDAPI) export -o dk -w -v 0 --map-dir=Lambdapi:$(STD_ROCQ) --map-dir=Leo:$(LEO_ROCQ) $*.lp > $*.dk
           |
-          |.PHONY: dko
-          |dko: $$(DKO)
+          |dk: $(DKFILES)
           |
-          |%.dko: %.dk
-          |\tdk check -e $$<
+          |rocq/%.invalid: rocq/%.dk $(STD_ROCQ)/encoding.lp $(LEO_ROCQ)/mapping.lp
+          |	@# LP tactics are elaborated away; executable tactic terms have no mapping.
+          |	@if sed '/^#REQUIRE /d' $< | grep -E '(^|[^[:alnum:]_])UserTactic\.' >/dev/null; then printf '%s\n' '$<: references an LP-only UserTactic declaration with no Rocq mapping.' >&2; exit 1; fi
+          |	cd rocq && $(EXPORT) --only-check-names $*.dk > $*.invalid
           |
-          |.PHONY: clean-dko
-          |clean-dko:
-          |\t-find . -name '*.dko' -delete
+          |rocq/invalid: $(DKFILES:%.dk=%.invalid)
+          |	@cat $^ | LC_ALL=C sort -u > $@
           |
-          |.PHONY: clean
-          |clean: clean-lpo clean-dk
+          |rocq/renaming.lp: rocq/invalid $(LEO_ROCQ)/renaming.lp $(STD_ROCQ)/renaming $(STD_ROCQ)/renaming.sed
+          |	@$(STD_ROCQ)/renaming < rocq/invalid > rocq/renaming-local.lp
+          |	@cat $(LEO_ROCQ)/renaming.lp rocq/renaming-local.lp | LC_ALL=C sort -u > $@
           |
-          |V := $$(LP:%.lp=%.v)
+          |$(VFILES): rocq/%.v: rocq/%.dk $(DKFILES) rocq/renaming.lp $(LEO_ROCQ)/mapping.lp $(STD_ROCQ)/encoding.lp $(CONFIG)
+          |	cd rocq && $(EXPORT) --requiring Leo.CNFReflection --use-notations --renaming renaming.lp $*.dk > $*.v.tmp
+          |	sed -e '/^Require Proof\.CNF\.$$/d' -e '/^Require Proof\.UserTactic\.$$/d' $(foreach module,$(STDMODULES),-e 's/^Require Proof\.$(module)\.$$/Require Lambdapi.$(module)./') $(foreach module,$(LEOMODULES),-e 's/^Require Proof\.$(module)\.$$/Require Leo.$(module)./') $@.tmp > $@
+          |	@rm $@.tmp
           |
-          |.PHONY: v
-          |v: $$(V)
+          |v: $(VFILES)
           |
-          |%.v: %.lp
-          |\tlambdapi export -o stt_coq --encoding encoding.lp --use-notations --mapping mappings.lp --requiring mappings $$< > $$@
+          |rocq/_CoqProject: $(CONFIG) $(VFILES)
+          |	@printf '%s\n' '-R $(STD_ROCQ) Lambdapi' '-R $(LEO_ROCQ) Leo' '-R . Proof' $(notdir $(VFILES)) > $@
           |
-          |.PHONY: clean-v
-          |clean-v: clean-vo
-          |\t-find . -name '*.v' -a ! -name mappings.v -delete
+          |rocq/rocq.mk: rocq/_CoqProject
+          |	cd rocq && $(ROCQ) makefile -f _CoqProject -o rocq.mk
           |
-          |.PHONY: clean-vo
-          |clean-vo:
-          |\t-find . -name '*.vo' -delete
+          |vo: rocq/rocq.mk
+          |	$(MAKE) -C rocq -f rocq.mk
+          |
+          |rocq: vo
+          |
+          |rocq-check: rocq
+          |	$(ROCQCHK) -R $(STD_ROCQ) Lambdapi -R $(LEO_ROCQ) Leo -R "$(abspath rocq)" Proof $(addprefix Proof.,$(basename $(notdir $(VFILES))))
+          |
+          |endif
           |""".stripMargin
 
 
