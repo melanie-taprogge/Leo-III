@@ -542,25 +542,39 @@ object DefEncoding {
     case _ => (count, term)
   }
 
-  /** Encode a stored definition as an equality at each instance of its type scheme.
-    * In case of poylmorphic symbols, the definition is given in a pointwise manner over the type variables.
-    * In case of Skolem defs, the defintion is likewise pointwise for the term variables.
-    * */
-  def encDfn(key: Key, sig: LpSig, isSk: Boolean): Stmt.Declaration = {
+  /** Type parameters and the body after removing their leading abstractions. */
+  private def prepareDefinition(key: Key, sig: LpSig): (Seq[Name], Term) = {
     val symbol = sig.orig(key)
     val (typeArity, _) = collectForallTys(0, symbol._ty)
     val (typeLambdaCount, instantiatedDefinition) = peelTypeLambdas(symbol._defn)
     require(typeLambdaCount == typeArity,
       s"Definition of ${symbol.name} has $typeLambdaCount type abstractions, expected $typeArity")
 
-    val (termBinderTypes, body) =
-      if (isSk) collectLambdasLP(instantiatedDefinition) else (Seq.empty, instantiatedDefinition)
-    val termVars = makeBVarList(termBinderTypes, 0)
     lazy val occupiedNames = sig.termNames.valuesIterator.map(_.local.value).toSet ++
       sig.typeNames.valuesIterator.map(_.local.value)
     val typeBinders = (1 to typeArity).map { index =>
       Name(LpSig.freshIfNeeded(tyVar2LP(index).value, occupiedNames))
     }
+    (typeBinders, instantiatedDefinition)
+  }
+
+  /** Ordinary definitions are computational; the original body retains references to dependencies. */
+  def encTransparentDfn(key: Key, sig: LpSig): Stmt.Definition = {
+    val (typeBinders, body) = prepareDefinition(key, sig)
+    val typeScope = typeBinders.reverse.toList
+    val result = El(type2LP(body.ty, index => TyVar(typeScope(index - 1))))
+    val encodedBody = encodeScopedTerm(body, Map.empty,
+      suppressReduction = false, replaceUnknownVars = false, typeBinders = typeScope)
+    Stmt.Definition(sig.termNames(key).local, typeBinders.map(name => (name, LpSet)), Some(result),
+      Stmt.DefBody.LpTermBody(Obj(encodedBody)))
+  }
+
+  /** Encode the existing pointwise equality for GDV and Skolem definitions. */
+  def encDfn(key: Key, sig: LpSig, isSk: Boolean): Stmt.Declaration = {
+    val (typeBinders, instantiatedDefinition) = prepareDefinition(key, sig)
+    val (termBinderTypes, body) =
+      if (isSk) collectLambdasLP(instantiatedDefinition) else (Seq.empty, instantiatedDefinition)
+    val termVars = makeBVarList(termBinderTypes, 0)
     // Declaration parameters run outermost first, but de Bruijn index 1 is innermost.
     val typeScope = typeBinders.reverse.toList
     def encodeType(ty: Type): OlMonoType = type2LP(ty, index => TyVar(typeScope(index - 1)))

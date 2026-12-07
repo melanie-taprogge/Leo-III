@@ -7,7 +7,7 @@ import leo.modules.HOLSignature.TyForall
 import leo.modules.output.LPoutput.DetUniSimpEncoding.encodeDetUniSimp
 import leo.modules.output.LPoutput.LpLibs.ND.Terms
 import leo.modules.prover.LocalState
-import leo.modules.{numbersInProof, saturatedUserSignature, symbolsInProof, typeSymbolsInProof}
+import leo.modules.{numbersInProof, orderedUserSignature, saturatedUserSignature, symbolsInProof, typeSymbolsInProof}
 import leo.modules.output.LPoutput.OldLpDatastructures.Encodings._
 import leo.modules.output.LPoutput.OldLpDatastructures.LPSignature.lpDne
 import leo.modules.output.LPoutput.ClausificationEncoding.{encCnf, encCnfConj, encSkolem, useReflectiveCnfBooleanBridges}
@@ -343,7 +343,8 @@ object LPoutput {
               standaloneSubproofThreshold: Option[Int] = None,
               enclosingNames: Set[String] = Set.empty,
               useReflectiveCnfBooleanBridges: Boolean = ClausificationEncoding.useReflectiveCnfBooleanBridges,
-              cnfReplayOptions: Option[ClausificationEncoding.ReplayOptions] = None): (Option[EncodedProofStep], lpProofStepInfo) = {
+              cnfReplayOptions: Option[ClausificationEncoding.ReplayOptions] = None,
+              transparentDefinitions: Boolean = true): (Option[EncodedProofStep], lpProofStepInfo) = {
 
     skolemDefinitionName(cl, sig.orig) match {
       case Some(name) =>
@@ -446,8 +447,8 @@ object LPoutput {
           }
         }
 
-        case leo.modules.calculus.DefExpSimp => replayWith() {
-          DefExpSimpEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig) match {
+        case leo.modules.calculus.DefExpSimp => replayWith(monomorphicReplay.copy(polymorphicSymbols = transparentDefinitions)) {
+          DefExpSimpEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig, transparentDefinitions) match {
             case EncodeResult.Encoded(scripts) =>
               st.etaExpFlag = true
               (toProofStepOld(cl, encStep, "DefExpand", Left(scripts), None), outputInfo)
@@ -706,9 +707,12 @@ object LPoutput {
   private def gdvTargetNameFromState(state: LocalState): String =
     lpEscapeName(tptpFormulaNameFromAnnotation(state.conjecture.annotation), state.signature, false)
 
-  private def exportedSignatureSymbols(proof: modules.Proof, proofSymbols: Set[Signature.Key], sig: Signature): Set[Signature.Key] = {
+  private def exportedSignatureSymbols(proof: modules.Proof, proofSymbols: Set[Signature.Key], sig: Signature,
+                                       transparentDefinitions: Boolean): Vector[Signature.Key] = {
     val builtinSymbols = tptpConstMappings.leoBaseTy.keySet ++ tptpConstMappings.LeoConstants.keySet
-    saturatedUserSignature(proofSymbols ++ typeSymbolsInProof(proof))(sig).diff(builtinSymbols)
+    val roots = proofSymbols ++ typeSymbolsInProof(proof)
+    val symbols = orderedUserSignature(roots)(sig)
+    symbols.filterNot(builtinSymbols.contains)
   }
 
   private def kindToLpType(kind: Kind): LpType = kind match {
@@ -718,18 +722,21 @@ object LPoutput {
   }
 
   private def needsPolymorphism(proofSymbols: Set[Signature.Key],
-                                signatureSymbols: Set[Signature.Key], sig: Signature): Boolean =
+                                signatureSymbols: Iterable[Signature.Key], sig: Signature): Boolean =
     proofSymbols.contains(TyForall.key) || signatureSymbols.exists { key =>
       val symbol = sig(key)
       (symbol.hasType && symbol._ty.isPolyType) ||
         (symbol.hasDefn && symbol._defn.symbols.contains(TyForall.key))
     }
 
-  def generateObjectDeclaartions(proof: modules.Proof, sig: LpSig): (StringBuilder, StringBuilder, StringBuilder, StringBuilder) =
-    renderObjectDeclarations(proof, sig, exportedSignatureSymbols(proof, symbolsInProof(proof), sig.orig))
+  def generateObjectDeclaartions(proof: modules.Proof, sig: LpSig,
+                                transparentDefinitions: Boolean = true): (StringBuilder, StringBuilder, StringBuilder, StringBuilder) =
+    renderObjectDeclarations(proof, sig, exportedSignatureSymbols(proof, symbolsInProof(proof), sig.orig, transparentDefinitions),
+      transparentDefinitions)
 
   private def renderObjectDeclarations(proof: modules.Proof, sig: LpSig,
-                                       signatureSymbols: Set[Signature.Key]): (StringBuilder, StringBuilder, StringBuilder, StringBuilder) = {
+                                       signatureSymbols: Seq[Signature.Key],
+                                       transparentDefinitions: Boolean): (StringBuilder, StringBuilder, StringBuilder, StringBuilder) = {
     val numbers = numbersInProof(proof)
 
     val typeDecSB: mutable.StringBuilder = new StringBuilder()
@@ -767,19 +774,24 @@ object LPoutput {
       val symbol = sig.orig.apply(key)
       val sName = sig.termNames(symbol.key)
       val isSk = isPropSet(Signature.PropSkolemConstant, symbol.flag)
-      if (symbol.hasType) {
-        val declaredType =
-          if (symbol._ty.isPolyType) LpType.ElScheme(TypeEncoding.polyType2LP(symbol._ty, occupiedTypeNames))
-          else El(TypeEncoding.type2LP(symbol._ty))
-        val declaration = Stmt.Declaration(sName.local, Seq.empty, declaredType)
-        if (isSk) skDecsSB.append(Renderer.stmt(declaration, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
-        else typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
-      }
+      if (transparentDefinitions && symbol.hasDefn && !isSk) {
+        val definition = DefEncoding.encTransparentDfn(key, sig)
+        typeDecSB.append(Renderer.stmt(definition, sig, signatureOptions))
+      } else {
+        if (symbol.hasType) {
+          val declaredType =
+            if (symbol._ty.isPolyType) LpType.ElScheme(TypeEncoding.polyType2LP(symbol._ty, occupiedTypeNames))
+            else El(TypeEncoding.type2LP(symbol._ty))
+          val declaration = Stmt.Declaration(sName.local, Seq.empty, declaredType)
+          if (isSk) skDecsSB.append(Renderer.stmt(declaration, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
+          else typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
+        }
 
-      if (symbol.hasDefn) {
-        val defDec = DefEncoding.encDfn(key, sig, isSk)
-        if (isSk) skDefsSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
-        else defSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, false, monomorphic)))
+        if (symbol.hasDefn) {
+          val defDec = DefEncoding.encDfn(key, sig, isSk)
+          if (isSk) skDefsSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
+          else defSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, false, monomorphic)))
+        }
       }
     }
 
@@ -791,7 +803,7 @@ object LPoutput {
   def extractNecessaryFormulas(state: LocalState, gdv_mode: Boolean, gdvProofParam: Option[String] = None,
                                standaloneSubproofThreshold: Option[Int] = Some(defaultStandaloneSubproofThreshold),
                                splitAuxiliaryLemmas: Boolean = false) = {
-
+    val transparentDefinitions = !gdv_mode
 
     val proofFileSB: mutable.StringBuilder = new StringBuilder()
     val signatureFileSB: mutable.StringBuilder = new StringBuilder()
@@ -894,7 +906,8 @@ object LPoutput {
         val (newProofSteps, newInfo) = step2LP(step, sig, flagSt, infoForStep, references,
           useTypedIntroduction = useTypedIntroduction,
           standaloneSubproofThreshold = if (gdv_mode) None else standaloneSubproofThreshold,
-          enclosingNames = enclosingNames)
+          enclosingNames = enclosingNames,
+          transparentDefinitions = transparentDefinitions)
         identicalSteps ++= newInfo.identicalSteps
         additionalSymbols = additionalSymbols ++ newInfo.additionalDefinedSymbols
         newProofSteps.foreach { result =>
@@ -911,9 +924,9 @@ object LPoutput {
       }
     }
 
-    val signatureSymbols = exportedSignatureSymbols(proof, proofSymbols, sig.orig)
+    val signatureSymbols = exportedSignatureSymbols(proof, proofSymbols, sig.orig, transparentDefinitions)
     val requiresPolymorphism = needsPolymorphism(proofSymbols, signatureSymbols, sig.orig)
-    val (typeDecSB, skDecSB, defSB, tacticSB) = renderObjectDeclarations(proof, sig, signatureSymbols)
+    val (typeDecSB, skDecSB, defSB, tacticSB) = renderObjectDeclarations(proof, sig, signatureSymbols, transparentDefinitions)
 
     val splitAuxiliary = splitAuxiliaryLemmas && !gdv_mode &&
       packageSteps.exists(_.auxiliaryLemmas.nonEmpty)

@@ -10,28 +10,32 @@ import leo.modules.output.LPoutput.SimplificationEncoding.{simplificationNeedsAr
 import leo.modules.saturatedUserSignature
 
 object DefExpSimpEncoding {
-  /** Preserve the legacy exhaustive unfolding bridge and optional simplification
-    * bridge. Source-trace replay and auxiliary equalities are separate work.
+  /** Ordinary exports verify expansion by conversion; GDV retains explicit equality rewriting.
+    * Both paths preserve the separate optional simplification bridge.
     */
   def encode(child: ClauseProxy,
              parent: ClauseProxy,
              parentProof: LpTerm[Level.Obj],
-             sig: LpSig): EncodeResult = {
-    val allSymbols = saturatedUserSignature(Clause.symbols(parent.cl).distinct)(sig.orig)
-    val keysWithDefn = allSymbols.filter(key => sig.orig(key).hasDefn).toList
-    if (keysWithDefn.length > 5) {
-      // Preserve the legacy cutoff and its existing unsupported diagnostic.
-      Out.lp_debug_info(s"Skipping DefExp with more than 20 definitions (${keysWithDefn.length})")
-      return NotEncodable("Skipping DefExp with more than 50 definitions")
+             sig: LpSig,
+             transparentDefinitions: Boolean = true): EncodeResult = {
+    val keysWithDefn = if (transparentDefinitions) List.empty else {
+      val allSymbols = saturatedUserSignature(Clause.symbols(parent.cl).distinct)(sig.orig)
+      val keys = allSymbols.filter(key => sig.orig(key).hasDefn).toList
+      if (keys.length > 5) {
+        // Preserve the legacy cutoff and its existing unsupported diagnostic.
+        Out.lp_debug_info(s"Skipping DefExp with more than 20 definitions (${keys.length})")
+        return NotEncodable("Skipping DefExp with more than 50 definitions")
+      }
+      keys
     }
 
     val reducedTerm = child.furtherInfo.addInfoDefExp.getOrElse(
       throw new Exception("LP-Encoding: Trying to encode DefExSimp but reduced Term derived by Leo-III is not defined"))
-    val encParent = TermEncoding.term2LP(Clause.asTerm(parent.cl), Map.empty)
     val encChild = TermEncoding.term2LP(Clause.asTerm(child.cl), Map.empty)
     val encExpanded = TermEncoding.term2LP(Literal.asTerm(reducedTerm), Map.empty)
 
     val (expansionSteps, expandedProof) = if (keysWithDefn.nonEmpty) {
+      val encParent = TermEncoding.term2LP(Clause.asTerm(parent.cl), Map.empty)
       val name = Name("defExpStep")
       val assumption = Name("h")
       val rewrites: Seq[LpProofScript] = keysWithDefn.map { key =>
