@@ -118,24 +118,47 @@ package object modules {
     sb.dropRight(1).toString()
   }
 
-  def saturatedUserSignature(symbolsInProof: Set[Signature.Key])(implicit sig: Signature): Set[Signature.Key] = {
+  /** Required user symbols as a set. Cycles are logged but tolerated. */
+  def saturatedUserSignature(symbolsInProof: Set[Signature.Key])(implicit sig: Signature): Set[Signature.Key] =
+    collectUserSignature(symbolsInProof, rejectCycles = false).toSet
+
+  /** Required user symbols, with every dependency before its users and stable name ordering
+    * between independent symbols. Cyclic dependencies are logged and rejected.
+    */
+  def orderedUserSignature(symbolsInProof: Set[Signature.Key])(implicit sig: Signature): Vector[Signature.Key] =
+    collectUserSignature(symbolsInProof, rejectCycles = true)
+
+  private def collectUserSignature(symbolsInProof: Set[Signature.Key], rejectCycles: Boolean)
+                                  (implicit sig: Signature): Vector[Signature.Key] = {
     val userSymbols = sig.allUserConstants
     var visited = Set.empty[Signature.Key]
+    var active = Set.empty[Signature.Key]
+    val ordered = Vector.newBuilder[Signature.Key]
+
+    def visitAll(symbols: Set[Signature.Key]): Unit =
+      symbols.iterator.filter(userSymbols.contains).toVector.sortBy(key => sig(key).name).foreach(saturate)
 
     def saturate(sym: Signature.Key): Unit = {
-      if (userSymbols.contains(sym) && !visited.contains(sym)) {
+      if (active.contains(sym)) {
+        val message = s"Cyclic definition dependency at symbol '${sig(sym).name}'"
+        Out.warn(message)
+        if (rejectCycles) throw new IllegalArgumentException(message)
+      } else if (userSymbols.contains(sym) && !visited.contains(sym)) {
         visited += sym
+        active += sym
         val info = sig(sym)
-        if (info.hasType) typeSymbolsInType(info._ty).foreach(saturate)
+        if (info.hasType) visitAll(typeSymbolsInType(info._ty))
         if (info.hasDefn) {
-          info._defn.symbols.distinct.foreach(saturate)
-          typeSymbolsInTerm(info._defn).foreach(saturate)
+          visitAll(info._defn.symbols.distinct)
+          visitAll(typeSymbolsInTerm(info._defn))
         }
+        active -= sym
+        ordered += sym
       }
     }
 
-    symbolsInProof.foreach(saturate)
-    visited
+    visitAll(symbolsInProof)
+    ordered.result()
   }
 
   def userSignatureToTPTP(symbolsInProof: Set[Signature.Key], definitionsInProof: Set[Signature.Key] = Set.empty)(implicit sig: Signature): String = {
