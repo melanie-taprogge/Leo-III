@@ -263,7 +263,7 @@ object CoreCNF {
   final case class MovedQuant(before: Literal,
                               after: Option[Literal],
                               body: CnfFragment,
-                              addInfo: Option[MoveQuantStep] = None) extends CnfFragment
+                              addInfo: Option[GeneralizationStep] = None) extends CnfFragment
 
   private[calculus] final def `++_delayed`(left: CnfFragment, right: CnfFragment): CnfFragment =
     (left, right) match {
@@ -345,7 +345,11 @@ object CoreCNF {
               val next = apply0(v +: fvs, tyFVs, vargen, renaming, litAfter)
               MovedQuant(l, Some(litAfter), next, Some(MoveQuantStep(v, QuantExists)))
             }
-          case TyForall(a@TypeLambda(t)) if l.polarity => val ty = vargen.next(); apply0(fvs, ty +: tyFVs, vargen, renaming, Literal(Term.mkTypeApp(a, Type.mkVarType(ty)).betaNormalize.etaExpand, true))
+          case TyForall(a@TypeLambda(t)) if l.polarity =>
+            val ty = vargen.next()
+            val litAfter = Literal(Term.mkTypeApp(a, Type.mkVarType(ty)).betaNormalize.etaExpand, true)
+            val next = apply0(fvs, ty +: tyFVs, vargen, renaming, litAfter)
+            MovedQuant(l, Some(litAfter), next, Some(MoveTypeQuantStep(ty)))
 
           case TyForall(a@TypeLambda(t)) if !l.polarity =>
             val sko = leo.modules.calculus.skType(tyFVs)
@@ -382,7 +386,7 @@ object CoreCNF {
   final case class CnfResolution(clauses: Seq[Clause], steps: Seq[CnfStep])
 
   private sealed trait QuantifierAction
-  private final case class Generalize(addInfo: MoveQuantStep) extends QuantifierAction
+  private final case class Generalize(addInfo: GeneralizationStep) extends QuantifierAction
   private final case class Skolemize(data: SkolemData, addInfo: Option[SkolemStep]) extends QuantifierAction
 
   private final case class NextQuantifier(afterFormula: Term,
@@ -412,7 +416,7 @@ object CoreCNF {
           val position = ClausePosition(eventBefore, 0, Literal.leftSide, event.binderPath)
           val occurrence = GeneralizationOccurrence(position, eventAfter)
           cnfInfo = cnfInfo.copy(addInfoQuants = cnfInfo.addInfoQuants :+
-            quantInfo.copy(occurrence = Some(occurrence)))
+            quantInfo.withOccurrence(occurrence))
 
         case Skolemize(data, addInfo) =>
           // Only Skolemizations and the existing residual CNF segments create

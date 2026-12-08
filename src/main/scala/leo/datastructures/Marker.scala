@@ -188,11 +188,30 @@ final case class SkolemStep(sko: Signature.Key,
 final case class GeneralizationOccurrence(position: ClausePosition,
                                            after: Clause)
 
+sealed trait GeneralizationStep extends QuantStep {
+  def occurrence: Option[GeneralizationOccurrence]
+  def withOccurrence(value: GeneralizationOccurrence): GeneralizationStep
+}
+
 final case class MoveQuantStep(corrChildVar: (Int, Type),
                                 polarity: QuantPolarity,
                                 // None means occurrence evidence has not been retained.
                                 occurrence: Option[GeneralizationOccurrence] = None
-                              ) extends QuantStep
+                              ) extends GeneralizationStep {
+  override def withOccurrence(value: GeneralizationOccurrence): MoveQuantStep =
+    copy(occurrence = Some(value))
+}
+
+/** A positive type universal opened at its allocated loose type-variable index.
+  * Retain the event even when the binder is vacuous and the index disappears.
+  */
+final case class MoveTypeQuantStep(corrChildTypeVar: Int,
+                                    occurrence: Option[GeneralizationOccurrence] = None
+                                  ) extends GeneralizationStep {
+  override def withOccurrence(value: GeneralizationOccurrence): MoveTypeQuantStep =
+    copy(occurrence = Some(value))
+}
+
 case class AddInfoCnf(renameHappend: Boolean = false,
                       addInfoQuants: Vector[QuantStep] = Vector.empty)
 
