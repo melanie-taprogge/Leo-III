@@ -6,7 +6,7 @@ import leo.datastructures.Term.{:::>, TypeLambda}
 import leo.modules.HOLSignature.{&, Exists, Forall, Not, TyForall, |||}
 import leo.modules.calculus.{CnfConj, CnfSkolem, FullCNF, RenameCNF}
 import leo.modules.output.LPoutput.EncodeResult.{Encoded, NotEncodable}
-import leo.modules.output.LPoutput.LpLibs.{Clausification, EqRules, LeoTactics, MetaTheorems, ND}
+import leo.modules.output.LPoutput.LpLibs.{Clausification, LeoTactics, MetaTheorems, ND}
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Assume, Have, Refine, Reflexivity, Repeat, Rewrite, RewritePattern, Side, Simplify, Try}
 import leo.modules.output.LPoutput.NewLpDatastructures.TermEncoding.{term2LP, var2Lp}
@@ -335,10 +335,10 @@ object ClausificationEncoding {
     * 2. For each recorded generalization, in reverse source order:
     *    a. Prove H : π (Q(V, After) ⇒ Q(V, current)) by normalizing both bodies
     *       under their pending prefixes; refine H _ restores the after-state.
-    *    b. For a vacuous binder, restore it by a targeted constant-quantifier
-    *       rewrite. A root universal needs only a stage update; otherwise prove
-    *       gen : π (Q(W, Before) ⇒ Q(W, ∀v. After)) using the selected
-    *       generalization plan, then refine gen _.
+    *    b. Prove a generalization implication and refine it with a premise hole.
+    *       Non-vacuous events consume their pending variable; vacuous events
+    *       use an arbitrary inhabitant and retain the whole pending prefix.
+    *       A non-vacuous root universal needs only a stage update.
     * 3. Undo the remaining Boolean block to recover the parent formula.
     * 4. Refine with the resolved parent proof applied to available parameters.
     */
@@ -684,8 +684,8 @@ object ClausificationEncoding {
     Right(stage.copy(clause = earlierClause, replay = stage.replay :+ bridge))
   }
 
-  /** Restore one recorded before-state using a vacuous-binder rewrite or a
-    * generalization plan. A root universal needs only a stage update.
+  /** Restore one recorded before-state through a generalization bridge.
+    * A non-vacuous root universal needs only a stage update.
     * Each non-vacuous event consumes one pending binder.
     */
   private def encCnfGeneralization(ctx: CnfContext,
@@ -739,54 +739,14 @@ object ClausificationEncoding {
       Right(stage.copy(clause = generalization.before, pendingVars = pending,
         replay = stage.replay ++ bridge))
     } else {
-      val scripts = encCnfVacuousBinder(ctx, stage, generalization) match {
-        case Right(value) => value
-        case Left(reason) => return Left(reason)
+      planCnfPointwiseGeneralization(ctx, generalization).map { plan =>
+        // A vacuous variable never enters the pending prefix. Even at the
+        // root, its quantifier needs an elimination proof to restore Before.
+        val bridge = encCnfGeneralizationBridge(ctx, stage, generalization, plan, sig, useTypedIntroduction)
+        Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored vacuous binder ${generalization.info.corrChildVar._1}, pending variables ${stage.pendingVars.map(Lifting.liftOlVars).map(_.name)}")
+        stage.copy(clause = generalization.before, replay = stage.replay :+ bridge)
       }
-      // A vacuous variable never enters the pending prefix. Restore only the
-      // formula body, retaining both variable lists and the accumulated proof.
-      Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored vacuous binder ${generalization.info.corrChildVar._1}, pending variables ${stage.pendingVars.map(Lifting.liftOlVars).map(_.name)}")
-      Out.lp_debug_info(s"CNF vacuous binder script:\n${scripts.map(Renderer.proof(_, RenderOptions(), sig)).mkString("\n")}")
-      Right(stage.copy(clause = generalization.before, replay = stage.replay ++ scripts.map(CnfTactic)))
     }
-  }
-
-  /** Restore a vacuous binder at its recorded occurrence without introducing
-    * an outer variable or an implication bridge.
-    */
-  private def encCnfVacuousBinder(ctx: CnfContext,
-                                 stage: CnfStage,
-                                 generalization: CnfTermGeneralization): Either[String, Seq[LpProofScript]] = {
-    if (!generalization.vacuous)
-      return Left(s"CNF step ${ctx.step.id}: constant-quantifier reconstruction requires a vacuous event")
-
-    // Replace the whole recorded binder by a hole. Its surrounding context
-    // also selects the unquantified body in the current after-state; for a
-    // negative existential, the negation stays in that surrounding context.
-    val context = PatternBuilder.prepareClausePositionPattern(generalization.occurrence.position, ctx.typeVars) match {
-      case Right(value) => value
-      case Left(reason) => return Left(s"CNF step ${ctx.step.id}: $reason")
-    }
-    val (ty, universal) = (generalization.info.polarity, context.selectedTerm) match {
-      case (QuantUniv, Forall(typ :::> _)) => (typ, true)
-      case (QuantExists, Exists(typ :::> _)) => (typ, false)
-      case _ => return Left(s"CNF step ${ctx.step.id}: vacuous position does not select the expected quantifier with an explicit predicate abstraction")
-    }
-    if (ty != generalization.info.corrChildVar._2)
-      return Left(s"CNF step ${ctx.step.id}: vacuous quantifier type does not match the recorded variable type")
-
-    // Retain every pending binder around the occurrence, without opening any
-    // variables or searching for other occurrences of the selected body.
-    val hole = lpTermBuilder.localObj(Name("x"))
-    val bodyPattern = context.plug(RewritePattern(hole, hole))
-    val prefixedPattern = lpTermBuilder.forallMixed(stage.pendingVars, bodyPattern.LpTerm)
-    val pattern = bodyPattern.copy(LpTerm = prefixedPattern)
-
-    // Match the constant proposition in the goal, supplying only its binder
-    // type. Reverse the equality to restore the binder, then clean up beta-redexes.
-    val rule = if (universal) EqRules.AsTerms.mkForallConst(type2LP(ty, ctx.typeVars))
-      else EqRules.AsTerms.mkExistsConst(type2LP(ty, ctx.typeVars))
-    Right(Seq(Rewrite(Some(pattern), rule, Side.Left), Try(Simplify(onlyBeta = true))))
   }
 
   /** Plan forward lifting from the recorded quantifier to the formula root,
@@ -932,7 +892,7 @@ object ClausificationEncoding {
     * right-associated runs, and apply it to the instantiated premise.
     */
   private def buildCnfPointwiseProof(plan: CnfPointwisePlan,
-                                     generalizedVariable: LpTerm[Level.Obj],
+                                     instance: LpTerm[Level.Obj],
                                      premiseProof: LpTerm[Level.Meta],
                                      variableMap: Map[Int, String],
                                      typeVars: TypeVariableContext,
@@ -950,11 +910,11 @@ object ClausificationEncoding {
       case _ => throw new IllegalStateException("Expected an encoded CNF quantifier with a predicate abstraction")
     }
     // the "after" state needed to instantiate the lifting lemmas
-    val atX = lpTermBuilder.betaApply(predicate, Seq(Arg.Explicit(generalizedVariable)))
+    val atX = lpTermBuilder.betaApply(predicate, Seq(Arg.Explicit(instance)))
 
-    // Construct the proof showing that the quantified term proofs the instance with the generalized variable, and the before and
-    //  after versions of the leaf
-    val variableArg = Arg.Explicit(LpTerm.Obj(generalizedVariable))
+    // Instantiate the quantified leaf at the generalized variable, or at an
+    // arbitrary inhabitant when the predicate does not use its argument.
+    val variableArg = Arg.Explicit(LpTerm.Obj(instance))
     // hypothesis is the given reference to the name of the variable used in the abstraction over the leaf representing the
     //  quantifier being generalised.
     val hypothesis = LpTerm.Var[Level.Meta](leafHypothesisName, None)
@@ -1027,8 +987,8 @@ object ClausificationEncoding {
     LpTerm.App[Level.Meta](transform, Seq(Arg.Explicit(premiseProof)))
   }
 
-  /** Record the implication bridge for a whole non-vacuous generalization,
-    * keeping the remaining generalized variables bound.
+  /** Record a generalization implication, keeping the remaining variables
+    * bound. Vacuous events retain the entire pending prefix on both sides.
     */
   private def encCnfGeneralizationBridge(ctx: CnfContext,
                                          stage: CnfStage,
@@ -1036,12 +996,12 @@ object ClausificationEncoding {
                                          plan: CnfGeneralizationPlan,
                                          sig: LpSig,
                                          useTypedIntroduction: Boolean): CnfBridge = {
-    // The orchestrator has validated the non-vacuous innermost variable.
+    // Only non-vacuous events have an innermost pending variable to consume.
     val pendingBinders = stage.pendingVars
-    val remainingBinders = pendingBinders.dropRight(1)
+    val remainingBinders = if (generalization.vacuous) pendingBinders else pendingBinders.dropRight(1)
 
-    // Before has its binder at the original site; After has the corresponding
-    // free variable, which stays innermost in the consequent's pending prefix.
+    // Before has its binder at the original site. A non-vacuous After keeps
+    // its instance variable in the consequent's innermost pending binder.
     val antecedent = lpTermBuilder.forallMixed(remainingBinders, generalization.before.term)
     val consequent = lpTermBuilder.forallMixed(pendingBinders, generalization.after.term)
 
@@ -1063,13 +1023,18 @@ object ClausificationEncoding {
       case pointwise: CnfPointwisePlan =>
         val introduction = encClauseVariableIntroduction(pendingBinders.map(Lifting.liftOlVars),
           generalization.after.term, useTypedIntroduction, sig)
-        // The premise quantifies over the earlier pending variables. The
-        // last binder is used inside the pointwise transformation.
+        // Instantiate every pending premise variable. For a vacuous leaf,
+        // HOL's inhabitant el A supplies the otherwise absent argument.
         val premise = applyProofToBinders(hypothesis, remainingBinders)
         val leafHypothesis = Name(LpSig.freshIfNeeded("leafHyp", taken + bridgeName.value + hypothesisName.value))
-        val (id, typ) = generalization.info.corrChildVar
-        val generalizedVariable = var2Lp(id, typ, ctx.variableMap, ctx.typeVars)
-        val proof = buildCnfPointwiseProof(pointwise, generalizedVariable, proofTermAsTacticArg(premise),
+        val instance: LpTerm[Level.Obj] = if (generalization.vacuous)
+          LpTerm.App[Level.Obj](ND.Terms.lpWitnessCon[Level.Obj],
+            Seq(Arg.ExplicitTypeArg(type2LP(pointwise.leaf.quantifiedType, ctx.typeVars))))
+        else {
+          val (id, typ) = generalization.info.corrChildVar
+          var2Lp(id, typ, ctx.variableMap, ctx.typeVars)
+        }
+        val proof = buildCnfPointwiseProof(pointwise, instance, proofTermAsTacticArg(premise),
           ctx.variableMap, ctx.typeVars, leafHypothesis)
         Seq(assumeHypothesis) ++ introduction :+ Refine(proof)
     }
