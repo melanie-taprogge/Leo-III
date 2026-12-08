@@ -1,17 +1,17 @@
 package leo.modules.output.LPoutput
 
 import leo.Out
-import leo.datastructures.{Clause, ClauseAnnotation, ClausePosition, ClauseProxy, GeneralizationOccurrence, Literal, MoveQuantStep, Position, QuantExists, QuantPolarity, QuantUniv, Role_Definition, Signature, SkolemStep, Term, Type, isPropSet}
-import leo.datastructures.Term.:::>
-import leo.modules.HOLSignature.{&, Exists, Forall, Not, |||}
+import leo.datastructures.{Clause, ClauseAnnotation, ClausePosition, ClauseProxy, GeneralizationOccurrence, GeneralizationStep, Literal, MoveQuantStep, MoveTypeQuantStep, Position, QuantExists, QuantPolarity, QuantUniv, Role_Definition, Signature, SkolemStep, Term, Type, isPropSet}
+import leo.datastructures.Term.{:::>, TypeLambda}
+import leo.modules.HOLSignature.{&, Exists, Forall, Not, TyForall, |||}
 import leo.modules.calculus.{CnfConj, CnfSkolem, FullCNF, RenameCNF}
 import leo.modules.output.LPoutput.EncodeResult.{Encoded, NotEncodable}
 import leo.modules.output.LPoutput.LpLibs.{Clausification, EqRules, LeoTactics, MetaTheorems, ND}
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Assume, Have, Refine, Reflexivity, Repeat, Rewrite, RewritePattern, Side, Simplify, Try}
 import leo.modules.output.LPoutput.NewLpDatastructures.TermEncoding.{term2LP, var2Lp, vars2Lp}
-import leo.modules.output.LPoutput.NewLpDatastructures.TypeEncoding.type2LP
-import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, HolBaseTypes, Level, Lifting, LogicConst, LpProofScript, LpSig, LpTerm, LpType, Name, OlMonoType, QName, TypeVariableContext, RenderOptions, Renderer, Stmt, SymRef, lpClauseInst, lpTermBuilder, nAry}
+import leo.modules.output.LPoutput.NewLpDatastructures.TypeEncoding.{type2LP, tyVar2LP}
+import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, ClauseEncoding, HolBaseTypes, Level, Lifting, LogicConst, LpProofScript, LpSig, LpTerm, LpType, Name, OlMonoType, QName, TypeVariableContext, RenderOptions, Renderer, Stmt, SymRef, lpClauseInst, lpTermBuilder, nAry}
 import leo.modules.output.LPoutput.NewModularEncoding.AssumeStep.encClauseVariableIntroduction
 import leo.modules.output.LPoutput.NewModularEncoding.ProofTermUtil.{applyProofToBinders, proofTermAsTacticArg}
 
@@ -62,11 +62,24 @@ object ClausificationEncoding {
   /** A generalization with mandatory occurrence evidence and shared translations.
     * Vacuity refers to the immediate after-clause, not the final CNF child.
     */
-  private final case class CnfGeneralization(info: MoveQuantStep,
-                                            occurrence: GeneralizationOccurrence,
-                                            before: lpClauseInst,
-                                            after: lpClauseInst,
-                                            vacuous: Boolean)
+  private sealed trait CnfGeneralization {
+    def occurrence: GeneralizationOccurrence
+    def before: lpClauseInst
+    def after: lpClauseInst
+    def vacuous: Boolean
+  }
+
+  private final case class CnfTermGeneralization(info: MoveQuantStep,
+                                                occurrence: GeneralizationOccurrence,
+                                                before: lpClauseInst,
+                                                after: lpClauseInst,
+                                                vacuous: Boolean) extends CnfGeneralization
+
+  private final case class CnfTypeGeneralization(info: MoveTypeQuantStep,
+                                                occurrence: GeneralizationOccurrence,
+                                                before: lpClauseInst,
+                                                after: lpClauseInst,
+                                                vacuous: Boolean) extends CnfGeneralization
 
   /** One forward quantifier rewrite, with a selector relative to the formula body.
     * The bridge emitter adds the remaining pending prefix and antecedent context.
@@ -181,7 +194,7 @@ object ClausificationEncoding {
     // checks ensuring that step can be encoded
     if (info.renameHappend)
       return Left(s"CNF step ${step.id}: formula renaming is not encoded")
-    val moves = info.addInfoQuants.collect { case move: MoveQuantStep => move }
+    val moves = info.addInfoQuants.collect { case move: GeneralizationStep => move }
     if (moves.size != info.addInfoQuants.size)
       return Left(s"CNF step ${step.id}: residual segment contains a non-generalization quantifier record")
     if (moves.exists(_.occurrence.isEmpty))
@@ -193,13 +206,16 @@ object ClausificationEncoding {
     val clauses = Vector(parents.head.cl, step.cl) ++ occurrences.flatMap { occurrence =>
       Vector(occurrence.position.cl, occurrence.after)
     }
-    val variables = moves.map(_.corrChildVar)
+    val variables = moves.collect { case move: MoveQuantStep => move.corrChildVar }
+    val openedTypes = moves.collect { case move: MoveTypeQuantStep => move.corrChildTypeVar }
 
     // further checks
     if (variables.exists(_._2.isPolyType))
       return Left(s"CNF step ${step.id}: scheme-valued generalized variables are not encoded")
     if (variables.exists(_._1 <= 0) || variables.map(_._1).distinct.size != variables.size)
       return Left(s"CNF step ${step.id}: expected distinct positive generalized-variable identifiers")
+    if (openedTypes.exists(_ <= 0) || openedTypes.distinct.size != openedTypes.size)
+      return Left(s"CNF step ${step.id}: expected distinct positive generalized-type identifiers")
     val allVariables = clauses.flatMap(_.implicitlyBound) ++ variables
     if (allVariables.groupBy(_._1).exists { case (_, entries) => entries.map(_._2).distinct.size != 1 })
       return Left(s"CNF step ${step.id}: inconsistent types for a shared clause variable")
@@ -209,27 +225,52 @@ object ClausificationEncoding {
         (!position.cl.lits(position.litIdx).equational && position.side == Literal.rightSide)
     })
       return Left(s"CNF step ${step.id}: generalization position does not address a literal side of its before-clause")
-    if (moves.zip(occurrences).exists { case (move, occurrence) =>
-      occurrence.position.cl.implicitlyBound.exists(_._1 == move.corrChildVar._1)
+    if (moves.zip(occurrences).exists {
+      case (move: MoveQuantStep, occurrence) =>
+        occurrence.position.cl.implicitlyBound.exists(_._1 == move.corrChildVar._1)
+      case _ => false
     })
       return Left(s"CNF step ${step.id}: generalized variable already occurs in its before-clause")
+    val typeOpenings = moves.zip(occurrences).collect {
+      case (move: MoveTypeQuantStep, occurrence) => (move, occurrence)
+    }
+    for ((move, occurrence) <- typeOpenings) {
+      validateCnfTypeOpening(step.id, move, occurrence) match {
+        case Left(reason) => return Left(reason)
+        case Right(_) =>
+      }
+    }
 
-    // Actual encodings
-    // Include recorded variables even when vacuous, so every retained identity
-    // has one name. Translation does not turn them into outer proof binders.
-    // Every stage uses the final child's retained type scopes. A type absent
-    // there is specialized at ι in endpoints, binders, patterns, and applications.
-    val typeVars = TypeVariableContext.forClause(step.cl)
-    val (variableMap, encoded) = lpClauseInst.apply_to_set(clauses, variables, typeVars = typeVars)
+    // Allocate term names first, including vacuous recorded variables, then
+    // avoid those names when allocating the separate type-variable namespace.
+    val (_, variableMap) = ClauseEncoding.clauseVars2LP(allVariables.distinct.sortBy(_._1).reverse)
+    val signatureNames = (sig.termNames.valuesIterator ++ sig.typeNames.valuesIterator).map(_.local.value).toSet
+    var occupiedNames = sig.reserved ++ signatureNames ++ variableMap.values ++ enclosingNames
+    // Recorded openings stay symbolic even if they disappear from the final
+    // child. Other missing parameters retain the established fallback at ι.
+    // Retaining a name does not introduce a binder into the final theorem.
+    val retainedTypes = (step.cl.typeVars ++ openedTypes).distinct.sorted.map { scope =>
+      val name = Name(LpSig.freshIfNeeded(tyVar2LP(scope).value, occupiedNames))
+      occupiedNames += name.value
+      scope -> OlMonoType.TyVar(name)
+    }.toMap
+    val typeVars = TypeVariableContext(retainedTypes, replaceUnknown = true)
+    val encoded = clauses.map(clause => ClauseEncoding.clause2LP(clause, variableMap, typeVars = typeVars))
     // split the encoded clauses into the original parent and child, and all the intermediate steps
     val (encParent, encChild) = (encoded.head, encoded(1))
     val encSteps = encoded.tail.tail
     val generalizations = moves.zip(occurrences).zipWithIndex.map { case ((move, occurrence), index) =>
-      CnfGeneralization(move, occurrence, encSteps(2 * index), encSteps(1 + 2 * index),
-        vacuous = !occurrence.after.implicitlyBound.contains(move.corrChildVar))
+      val before = encSteps(2 * index)
+      val after = encSteps(1 + 2 * index)
+      move match {
+        case term: MoveQuantStep =>
+          CnfTermGeneralization(term, occurrence, before, after,
+            vacuous = !occurrence.after.implicitlyBound.contains(term.corrChildVar))
+        case typ: MoveTypeQuantStep =>
+          CnfTypeGeneralization(typ, occurrence, before, after,
+            vacuous = !occurrence.after.typeVars.contains(typ.corrChildTypeVar))
+      }
     }
-    val signatureNames = (sig.termNames.valuesIterator ++ sig.typeNames.valuesIterator).map(_.local.value)
-    val occupiedNames = sig.reserved ++ signatureNames ++ variableMap.values ++ enclosingNames
     val ctx = CnfContext(step, parentProofs.head, variableMap, encParent, encChild, generalizations, typeVars, occupiedNames)
     Out.lp_debug_info(s"CNF step ${step.id}: parent ${parents.head.id} as ${ctx.parentProof}, ${generalizations.size} generalization(s)")
     Out.lp_debug_info(s"CNF shared variable map: ${ctx.variableMap.toSeq.sortBy(_._1)}")
@@ -237,12 +278,50 @@ object ClausificationEncoding {
     Out.lp_debug_info(s"CNF translated child: ${ctx.encChild.term}")
     /*
     generalizations.foreach { generalization =>
-      Out.lp_debug_info(s"CNF generalization variable ${generalization.info.corrChildVar._1}: position ${generalization.occurrence.position.pretty}, vacuous=${generalization.vacuous}")
+      Out.lp_debug_info(s"CNF generalization: position ${generalization.occurrence.position.pretty}, vacuous=${generalization.vacuous}")
       Out.lp_debug_info(s"CNF translated before-state: ${generalization.before.term}")
       Out.lp_debug_info(s"CNF translated after-state: ${generalization.after.term}")
     }
      */
     Right(ctx)
+  }
+
+  /** Validate one positive type opening in its complete immediate context.
+    * As in term-generalization planning, only conjunction/disjunction crossings
+    * are supported; the path selects the quantifier, not its abstraction body.
+    */
+  private def validateCnfTypeOpening(stepId: Long,
+                                     move: MoveTypeQuantStep,
+                                     occurrence: GeneralizationOccurrence): Either[String, Unit] = {
+    val position = occurrence.position
+    val before = position.cl
+    if (before.lits.size != 1 || position.litIdx != 0 || position.side != Literal.leftSide ||
+        !before.lits.head.polarity || before.lits.head.equational)
+      return Left(s"CNF step $stepId: type opening requires a recorded single positive formula literal")
+    if (before.typeVars.contains(move.corrChildTypeVar))
+      return Left(s"CNF step $stepId: generalized type already occurs in its before-clause")
+
+    var selected = before.lits.head.left
+    val components = position.pos.seq.iterator
+    while (components.hasNext) {
+      val component = components.next()
+      selected = (selected, component) match {
+        case (left & _, 1) => left
+        case (_ & right, 2) => right
+        case (left ||| _, 1) => left
+        case (_ ||| right, 2) => right
+        case _ => return Left(s"CNF step $stepId: type-opening position crosses an unsupported context")
+      }
+    }
+    val predicate = selected match {
+      case TyForall(abstraction @ TypeLambda(_)) => abstraction
+      case _ => return Left(s"CNF step $stepId: type-opening position does not select an explicit type universal")
+    }
+    val instance = Term.mkTypeApp(predicate, Type.mkVarType(move.corrChildTypeVar)).betaNormalize.etaExpand
+    val expected = Clause(Literal(before.lits.head.left.replaceAt(position.pos, instance), true))
+    if (occurrence.after != expected)
+      Left(s"CNF step $stepId: type-opening after-clause does not match the recorded type instance")
+    else Right(())
   }
 
   /** encCnf — Outline of the encoded proof
@@ -279,8 +358,12 @@ object ClausificationEncoding {
         return Left(reason)
     }
 
+    if (ctx.generalizations.exists(_.isInstanceOf[CnfTypeGeneralization]))
+      return Left(s"CNF step ${step.id}: type generalization reconstruction pending")
+    val termGeneralizations = ctx.generalizations.collect { case term: CnfTermGeneralization => term }
+
     // Introduce types and ordinary terms while keeping generalized terms bound.
-    var stage = encCnfVariablePrefix(ctx, sig, useTypedIntroduction) match {
+    var stage = encCnfVariablePrefix(ctx, termGeneralizations, sig, useTypedIntroduction) match {
       case Right(value) => value
       case Left(reason) =>
         Out.lp_debug_info(reason)
@@ -288,7 +371,7 @@ object ClausificationEncoding {
     }
 
     // Undo each trailing Boolean block and its preceding generalization.
-    val generalizations = ctx.generalizations.reverseIterator
+    val generalizations = termGeneralizations.reverseIterator
     while (generalizations.hasNext) {
       val generalization = generalizations.next()
       val afterBoolean = encCnfBooleanBlock(ctx, stage, generalization.after, sig, useTypedIntroduction,
@@ -377,9 +460,10 @@ object ClausificationEncoding {
     * the introduction of the ordinary variables (assume or typed-hole refinement).
     */
   private def encCnfVariablePrefix(ctx: CnfContext,
+                                   generalizations: Seq[CnfTermGeneralization],
                                    sig: LpSig,
                                    useTypedIntroduction: Boolean): Either[String, CnfStage] = {
-    if (ctx.generalizations.isEmpty) {
+    if (generalizations.isEmpty) {
       val scripts = encClauseVariableIntroduction(
         ctx.encChild, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
       return Right(CnfStage(ctx.encChild, ctx.step.cl.implicitlyBound, Seq.empty,
@@ -389,12 +473,12 @@ object ClausificationEncoding {
     // Given order in the child
     val givenVars = ctx.step.cl.implicitlyBound
     // pending variables in order of generalisation (vacuous variables disappear in the child)
-    val pending = ctx.generalizations.filterNot(_.vacuous).map(_.info.corrChildVar)
+    val pending = generalizations.filterNot(_.vacuous).map(_.info.corrChildVar)
 
     // Validate: Only allowed variables occur in the child (and only the expected ones)
     if (pending.exists(variable => !givenVars.contains(variable)))
       return Left(s"CNF step ${ctx.step.id}: non-vacuous generalized variable is absent from the child")
-    if (ctx.generalizations.exists(g => g.vacuous && givenVars.exists(_._1 == g.info.corrChildVar._1)))
+    if (generalizations.exists(g => g.vacuous && givenVars.exists(_._1 == g.info.corrChildVar._1)))
       return Left(s"CNF step ${ctx.step.id}: vacuous generalized variable occurs in the child")
     // Type parameters form an outer prefix. Only the dependent term suffix
     // participates in the ordinary/pending permutation below.
@@ -558,7 +642,7 @@ object ClausificationEncoding {
     */
   private def encCnfGeneralization(ctx: CnfContext,
                                    stage: CnfStage,
-                                   generalization: CnfGeneralization,
+                                   generalization: CnfTermGeneralization,
                                    sig: LpSig,
                                    useTypedIntroduction: Boolean,
                                    pointwiseGeneralization: Boolean): Either[String, CnfStage] = {
@@ -624,7 +708,7 @@ object ClausificationEncoding {
     */
   private def encCnfVacuousBinder(ctx: CnfContext,
                                  stage: CnfStage,
-                                 generalization: CnfGeneralization): Either[String, Seq[LpProofScript]] = {
+                                 generalization: CnfTermGeneralization): Either[String, Seq[LpProofScript]] = {
     if (!generalization.vacuous)
       return Left(s"CNF step ${ctx.step.id}: constant-quantifier reconstruction requires a vacuous event")
 
@@ -661,7 +745,7 @@ object ClausificationEncoding {
     * with one body-relative selector per rewrite, in innermost-first order.
     */
   private def planCnfQuantifierLifting(ctx: CnfContext,
-                                      generalization: CnfGeneralization): Either[String, Vector[CnfQuantifierMove]] = {
+                                      generalization: CnfTermGeneralization): Either[String, Vector[CnfQuantifierMove]] = {
     // The recorded position selects the quantifier itself. Negative
     // existentials need the whole negated existential as their initial focus.
     val position = generalization.occurrence.position
@@ -745,7 +829,7 @@ object ClausificationEncoding {
     * and collect the connectives and siblings needed for pointwise lifting.
     */
   private def planCnfPointwiseGeneralization(ctx: CnfContext,
-                                             generalization: CnfGeneralization): Either[String, CnfPointwisePlan] = {
+                                             generalization: CnfTermGeneralization): Either[String, CnfPointwisePlan] = {
     val position = generalization.occurrence.position
     val before = position.cl
     if (before.lits.size != 1 || position.litIdx != 0 || position.side != Literal.leftSide ||
@@ -900,7 +984,7 @@ object ClausificationEncoding {
     */
   private def encCnfGeneralizationBridge(ctx: CnfContext,
                                          stage: CnfStage,
-                                         generalization: CnfGeneralization,
+                                         generalization: CnfTermGeneralization,
                                          plan: CnfGeneralizationPlan,
                                          sig: LpSig,
                                          useTypedIntroduction: Boolean): CnfBridge = {
