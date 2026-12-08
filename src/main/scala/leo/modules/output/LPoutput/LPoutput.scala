@@ -447,8 +447,11 @@ object LPoutput {
           }
         }
 
-        case leo.modules.calculus.DefExpSimp => replayWith(monomorphicReplay.copy(polymorphicSymbols = transparentDefinitions)) {
-          DefExpSimpEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig, transparentDefinitions) match {
+        case leo.modules.calculus.DefExpSimp => replayWith(
+          carryTypes.copy(explicitTypeQuantification = transparentDefinitions)
+        ) {
+          DefExpSimpEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig,
+            transparentDefinitions, useTypedIntroduction) match {
             case EncodeResult.Encoded(scripts) =>
               st.etaExpFlag = true
               (toProofStepOld(cl, encStep, "DefExpand", Left(scripts), None), outputInfo)
