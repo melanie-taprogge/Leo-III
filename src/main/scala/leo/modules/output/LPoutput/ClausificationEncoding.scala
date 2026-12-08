@@ -9,7 +9,7 @@ import leo.modules.output.LPoutput.EncodeResult.{Encoded, NotEncodable}
 import leo.modules.output.LPoutput.LpLibs.{Clausification, EqRules, LeoTactics, MetaTheorems, ND}
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Assume, Have, Refine, Reflexivity, Repeat, Rewrite, RewritePattern, Side, Simplify, Try}
-import leo.modules.output.LPoutput.NewLpDatastructures.TermEncoding.{term2LP, var2Lp, vars2Lp}
+import leo.modules.output.LPoutput.NewLpDatastructures.TermEncoding.{term2LP, var2Lp}
 import leo.modules.output.LPoutput.NewLpDatastructures.TypeEncoding.{type2LP, tyVar2LP}
 import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, ClauseEncoding, HolBaseTypes, Level, Lifting, LogicConst, LpProofScript, LpSig, LpTerm, LpType, Name, OlMonoType, QName, TypeVariableContext, RenderOptions, Renderer, Stmt, SymRef, lpClauseInst, lpTermBuilder, nAry}
 import leo.modules.output.LPoutput.NewModularEncoding.AssumeStep.encClauseVariableIntroduction
@@ -169,7 +169,7 @@ object ClausificationEncoding {
   /** The current obligation is the clause body quantified over pendingVars, in that order.
     * Introduced ordinary variables are in scope; pending variables stay bound.
     * Binders are translated once in the shared CNF context. Type-opening
-    * events remain guarded until their contexts and reconstruction are supported.
+    * prefixes can be prepared, but their reconstruction remains guarded.
     */
   private final case class CnfStage(clause: lpClauseInst,
                                     introducedVars: Seq[(Int, Type)],
@@ -330,8 +330,8 @@ object ClausificationEncoding {
     * A residual source segment alternates Boolean blocks L -> R with recorded
     * generalizations Before -> After(v). Reconstruct its child backwards:
     *
-    * 1. Keep the child's type prefix, reorder its term suffix, then introduce
-    *    the types and ordinary terms while leaving generalized terms pending.
+    * 1. Reorder the child's complete parameter prefix, then introduce ordinary
+    *    parameters while leaving the recorded generalization prefix pending.
     * 2. For each recorded generalization, in reverse source order:
     *    a. Prove H : π (Q(V, After) ⇒ Q(V, current)) by normalizing both bodies
     *       under their pending prefixes; refine H _ restores the after-state.
@@ -358,17 +358,17 @@ object ClausificationEncoding {
         return Left(reason)
     }
 
-    if (ctx.generalizations.exists(_.isInstanceOf[CnfTypeGeneralization]))
-      return Left(s"CNF step ${step.id}: type generalization reconstruction pending")
-    val termGeneralizations = ctx.generalizations.collect { case term: CnfTermGeneralization => term }
-
-    // Introduce types and ordinary terms while keeping generalized terms bound.
-    var stage = encCnfVariablePrefix(ctx, termGeneralizations, sig, useTypedIntroduction) match {
+    // Prepare the mixed pending prefix before entering the term-only replay.
+    var stage = encCnfVariablePrefix(ctx, sig, useTypedIntroduction) match {
       case Right(value) => value
       case Left(reason) =>
         Out.lp_debug_info(reason)
         return Left(reason)
     }
+
+    if (ctx.generalizations.exists(_.isInstanceOf[CnfTypeGeneralization]))
+      return Left(s"CNF step ${step.id}: type generalization reconstruction pending")
+    val termGeneralizations = ctx.generalizations.collect { case term: CnfTermGeneralization => term }
 
     // Undo each trailing Boolean block and its preceding generalization.
     val generalizations = termGeneralizations.reverseIterator
@@ -460,54 +460,80 @@ object ClausificationEncoding {
     * the introduction of the ordinary variables (assume or typed-hole refinement).
     */
   private def encCnfVariablePrefix(ctx: CnfContext,
-                                   generalizations: Seq[CnfTermGeneralization],
                                    sig: LpSig,
                                    useTypedIntroduction: Boolean): Either[String, CnfStage] = {
-    if (generalizations.isEmpty) {
+    if (ctx.generalizations.isEmpty) {
       val scripts = encClauseVariableIntroduction(
         ctx.encChild, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
       return Right(CnfStage(ctx.encChild, ctx.step.cl.implicitlyBound, Seq.empty,
         scripts.iterator.map(CnfTactic).toVector))
     }
 
-    // Given order in the child
+    // Match source identities to the translated child binders. Term and type
+    // identifiers occupy separate namespaces even when their integers coincide.
     val givenVars = ctx.step.cl.implicitlyBound
-    // pending variables in order of generalisation (vacuous variables disappear in the child)
-    val pending = generalizations.filterNot(_.vacuous).map(_.info.corrChildVar)
-
-    // Validate: Only allowed variables occur in the child (and only the expected ones)
-    if (pending.exists(variable => !givenVars.contains(variable)))
-      return Left(s"CNF step ${ctx.step.id}: non-vacuous generalized variable is absent from the child")
-    if (generalizations.exists(g => g.vacuous && givenVars.exists(_._1 == g.info.corrChildVar._1)))
-      return Left(s"CNF step ${ctx.step.id}: vacuous generalized variable occurs in the child")
-    // Type parameters form an outer prefix. Only the dependent term suffix
-    // participates in the ordinary/pending permutation below.
-    val (typeBinders, termBinders) = ctx.encChild.metaVars.span(_.ty.contains(LpType.LpSet))
-    if (termBinders.size != givenVars.size || termBinders.exists(_.ty.contains(LpType.LpSet)) ||
-      ctx.encChild.metaVars.exists(_.ty.isEmpty))
+    val givenTypes = ctx.step.cl.typeVars.reverse
+    val givenBinders = ctx.encChild.vars
+    val (typePrefix, termSuffix) = givenBinders.span(_.isRight)
+    val typeBinders = typePrefix.collect { case Right(variable) => variable }
+    val termBinders = termSuffix.collect { case Left(variable) => variable }
+    if (typeBinders.size != givenTypes.size || termBinders.size != givenVars.size ||
+        termBinders.size != termSuffix.size || termBinders.exists(_.ty.isEmpty))
       return Left(s"CNF step ${ctx.step.id}: expected a type prefix followed by typed term binders")
+    val typesById = givenTypes.zip(typeBinders).toMap
+    val termsById = givenVars.map(_._1).zip(termBinders).toMap
 
-    // Construct the list of variables in the desired order:
-    // Keep ordinary parameters in their existing relative order, placing the
-    // whole ordinary block outside the pending generalized variables.
-    val pendingIds = pending.map(_._1).toSet
-    val ordinary = givenVars.filterNot(variable => pendingIds.contains(variable._1))
-    val desired = ordinary ++ pending
+    // Do not invent parameters absent from the final child. Retained type
+    // names in the translation context do not imply that a binder is available.
+    val pending = Vector.newBuilder[CnfBinder]
+    val events = ctx.generalizations.iterator
+    while (events.hasNext) {
+      events.next() match {
+        case term: CnfTermGeneralization =>
+          val id = term.info.corrChildVar._1
+          if (term.vacuous) {
+            if (termsById.contains(id))
+              return Left(s"CNF step ${ctx.step.id}: vacuous generalized variable occurs in the child")
+          } else termsById.get(id) match {
+            case Some(variable) => pending += Left(variable)
+            case None => return Left(s"CNF step ${ctx.step.id}: non-vacuous generalized variable is absent from the child")
+          }
+        case typ: CnfTypeGeneralization =>
+          val id = typ.info.corrChildTypeVar
+          if (typ.vacuous) {
+            if (typesById.contains(id))
+              return Left(s"CNF step ${ctx.step.id}: vacuous generalized type occurs in the child")
+          } else typesById.get(id) match {
+            case Some(variable) => pending += Right(variable)
+            case None => return Left(s"CNF step ${ctx.step.id}: non-vacuous generalized type is absent from the child")
+          }
+      }
+    }
+    val pendingBinders = pending.result()
+    val ordinaryBinders = givenBinders.filterNot(pendingBinders.toSet.contains)
+    val desiredBinders = ordinaryBinders ++ pendingBinders
+    if (desiredBinders.distinct.size != desiredBinders.size ||
+        desiredBinders.size != givenBinders.size || desiredBinders.toSet != givenBinders.toSet)
+      return Left(s"CNF step ${ctx.step.id}: reordered prefix must contain every child binder exactly once")
+    if (!cnfPrefixTypesInScope(desiredBinders))
+      return Left(s"CNF step ${ctx.step.id}: requested variable order leaves a type dependency out of scope")
+
+    val ordinaryTermNames = ordinaryBinders.collect { case Left(variable) => variable.name }.toSet
+    val ordinary = givenVars.filter { case (id, _) => ordinaryTermNames.contains(Name(ctx.variableMap(id))) }
 
     // Compare with given order and permute if necessary
-    val givenBinders = typeBinders ++ termBinders
-    val bindersById = givenVars.map(_._1).zip(termBinders).toMap
-    val permutation: Seq[LpProofScript] = if (givenVars == desired) Seq.empty else {
-      Out.lp_debug_info(s"CNF step ${ctx.step.id}: child variable order ${givenVars.map(_._1)}, desired order ${desired.map(_._1)}")
+    val givenMetaBinders = givenBinders.map(Lifting.liftOlVars)
+    val desiredMetaBinders = desiredBinders.map(Lifting.liftOlVars)
+    val permutation: Seq[LpProofScript] = if (givenBinders == desiredBinders) Seq.empty else {
+      Out.lp_debug_info(s"CNF step ${ctx.step.id}: child variable order ${givenMetaBinders.map(_.name)}, desired order ${desiredMetaBinders.map(_.name)}")
       // The callback accepts a proof of the same child formula with the desired prefix.
-      val desiredBinders = typeBinders ++ desired.map(variable => bindersById(variable._1))
-      val orderedType = LpType.Pi(desiredBinders, LpType.Prf(ctx.encChild.term))
+      val orderedType = LpType.Pi(desiredMetaBinders, LpType.Prf(ctx.encChild.term))
       val orderedName = Name(LpSig.freshIfNeeded("ordered", ctx.occupiedNames))
       val ordered = LpTerm.Var[Level.Meta](orderedName, Some(orderedType))
-      val application = LpTerm.App[Level.Meta](ordered, desiredBinders.map(binder => Arg.Explicit[Level.Meta](binder)))
+      val application = LpTerm.App[Level.Meta](ordered, desiredMetaBinders.map(binder => Arg.Explicit[Level.Meta](binder)))
       // Abstract in the declaration's given order, applying the callback in
       // desired order. Its remaining proof hole therefore has the desired type.
-      val body = givenBinders.foldRight[LpTerm[Level.Meta]](application) { case (binder, rest) =>
+      val body = givenMetaBinders.foldRight[LpTerm[Level.Meta]](application) { case (binder, rest) =>
         LpTerm.Lam[Level.Meta](binder.name -> binder.ty, rest)
       }
       // Applying the wrapper to a hole leaves that reordered proof obligation
@@ -517,21 +543,43 @@ object ClausificationEncoding {
         Seq(Arg.Explicit[Level.Meta](LpTerm.Wildcard[Level.Meta]())))))
     }
 
-    // Open the type prefix before its dependent ordinary terms. The pending
-    // term prefix remains part of the goal, as in monomorphic reconstruction.
-    // Fix the whole remaining obligation when using the typed-hole introduction.
-    val ordinaryBinders = ordinary.map(variable => bindersById(variable._1))
-    val pendingBinders: Seq[CnfBinder] = vars2Lp(pending, ctx.variableMap, ctx.typeVars).map(Left(_))
+    // Introduce only ordinary parameters. Pending term/type binders stay
+    // inside the remaining goal, in the recorded extraction order.
     val remainingGoal = lpTermBuilder.forallMixed(pendingBinders, ctx.encChild.term)
     val introductions = encClauseVariableIntroduction(
-      typeBinders ++ ordinaryBinders, remainingGoal, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
+      ordinaryBinders.map(Lifting.liftOlVars), remainingGoal, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
     val scripts = permutation ++ introductions
     val stage = CnfStage(ctx.encChild, ordinary, pendingBinders, scripts.iterator.map(CnfTactic).toVector)
-    Out.lp_debug_info(s"CNF introduced variables: ${ordinary.map(_._1)}, pending variables: ${pending.map(_._1)}")
+    Out.lp_debug_info(s"CNF introduced variables: ${ordinary.map(_._1)}, pending variables: ${pendingBinders.map(Lifting.liftOlVars).map(_.name)}")
     scripts.foreach { script =>
       Out.lp_debug_info(s"CNF prefix script: ${Renderer.proof(script, RenderOptions(), sig)}")
     }
     Right(stage)
+  }
+
+  /** Check only the scope of translated term-binder types, without repairing
+    * the event order or treating names in the translation map as bound.
+    * All clause type parameters belong to this complete prefix.
+    */
+  private def cnfPrefixTypesInScope(binders: Seq[CnfBinder]): Boolean = {
+    var available = Set.empty[Name]
+    def inScope(typ: OlMonoType): Boolean = typ match {
+      case OlMonoType.Base(_) => true
+      case OlMonoType.TyVar(name) => available.contains(name)
+      case OlMonoType.Fun(args) => args.forall(inScope)
+      case OlMonoType.TyApp(_, args) => args.forall(inScope)
+    }
+    val remaining = binders.iterator
+    while (remaining.hasNext) {
+      remaining.next() match {
+        case Right(variable) => available += variable.name
+        case Left(variable) => variable.ty match {
+          case Some(LpType.El(typ)) if inScope(typ) =>
+          case _ => return false
+        }
+      }
+    }
+    true
   }
 
   private def cnfBridgeTakenNames(ctx: CnfContext, stage: CnfStage): Set[String] =
