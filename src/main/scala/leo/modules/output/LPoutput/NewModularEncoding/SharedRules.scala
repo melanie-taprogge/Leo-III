@@ -84,6 +84,16 @@ object ProofTermUtil {
     if (varNames.isEmpty) proof
     else LpTerm.App(proof, varNames.map(varName => Arg.Explicit[Level.Obj](LpTerm.Var(varName, None))))
   }
+
+  /** Apply explicit term and type arguments in the given binder order. */
+  def applyProofToBinders(proof: LpTerm[Level.Obj],
+                          binders: Seq[Either[LpTerm.Var[Level.Obj], OlMonoType.TyVar]]): LpTerm[Level.Obj] = {
+    if (binders.isEmpty) proof
+    else LpTerm.App(proof, binders.map {
+      case Left(variable) => Arg.Explicit[Level.Obj](LpTerm.Var(variable.name, None))
+      case Right(variable) => Arg.ExplicitTypeArg[Level.Obj](variable)
+    })
+  }
 }
 
 object EqualityProofSteps {

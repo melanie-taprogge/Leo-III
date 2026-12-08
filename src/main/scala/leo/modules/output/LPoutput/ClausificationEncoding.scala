@@ -9,11 +9,11 @@ import leo.modules.output.LPoutput.EncodeResult.{Encoded, NotEncodable}
 import leo.modules.output.LPoutput.LpLibs.{Clausification, EqRules, LeoTactics, MetaTheorems, ND}
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Assume, Have, Refine, Reflexivity, Repeat, Rewrite, RewritePattern, Side, Simplify, Try}
-import leo.modules.output.LPoutput.NewLpDatastructures.TermEncoding.{term2LP, vars2Lp}
+import leo.modules.output.LPoutput.NewLpDatastructures.TermEncoding.{term2LP, var2Lp, vars2Lp}
 import leo.modules.output.LPoutput.NewLpDatastructures.TypeEncoding.type2LP
 import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, HolBaseTypes, Level, Lifting, LogicConst, LpProofScript, LpSig, LpTerm, LpType, Name, OlMonoType, QName, TypeVariableContext, RenderOptions, Renderer, Stmt, SymRef, lpClauseInst, lpTermBuilder, nAry}
 import leo.modules.output.LPoutput.NewModularEncoding.AssumeStep.encClauseVariableIntroduction
-import leo.modules.output.LPoutput.NewModularEncoding.ProofTermUtil.{applyProofToVars, proofTermAsTacticArg}
+import leo.modules.output.LPoutput.NewModularEncoding.ProofTermUtil.{applyProofToBinders, proofTermAsTacticArg}
 
 /** Reconstruction entry points for standalone clausification steps.
   *
@@ -151,12 +151,16 @@ object ClausificationEncoding {
   final case class CnfEncoding(scripts: Seq[LpProofScript], auxiliaryLemmas: Seq[Stmt.Definition],
                                 bridges: Seq[BridgeInfo])
 
+  private type CnfBinder = Either[LpTerm.Var[Level.Obj], OlMonoType.TyVar]
+
   /** The current obligation is the clause body quantified over pendingVars, in that order.
     * Introduced ordinary variables are in scope; pending variables stay bound.
+    * Binders are translated once in the shared CNF context. Type-opening
+    * events remain guarded until their contexts and reconstruction are supported.
     */
   private final case class CnfStage(clause: lpClauseInst,
                                     introducedVars: Seq[(Int, Type)],
-                                    pendingVars: Seq[(Int, Type)],
+                                    pendingVars: Seq[CnfBinder],
                                     replay: Vector[CnfReplayStep])
 
   /** Validate the selected source path and translate parent, child, and recorded
@@ -433,11 +437,12 @@ object ClausificationEncoding {
     // term prefix remains part of the goal, as in monomorphic reconstruction.
     // Fix the whole remaining obligation when using the typed-hole introduction.
     val ordinaryBinders = ordinary.map(variable => bindersById(variable._1))
-    val remainingGoal = lpTermBuilder.forall(vars2Lp(pending, ctx.variableMap, ctx.typeVars), ctx.encChild.term)
+    val pendingBinders: Seq[CnfBinder] = vars2Lp(pending, ctx.variableMap, ctx.typeVars).map(Left(_))
+    val remainingGoal = lpTermBuilder.forallMixed(pendingBinders, ctx.encChild.term)
     val introductions = encClauseVariableIntroduction(
       typeBinders ++ ordinaryBinders, remainingGoal, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
     val scripts = permutation ++ introductions
-    val stage = CnfStage(ctx.encChild, ordinary, pending, scripts.iterator.map(CnfTactic).toVector)
+    val stage = CnfStage(ctx.encChild, ordinary, pendingBinders, scripts.iterator.map(CnfTactic).toVector)
     Out.lp_debug_info(s"CNF introduced variables: ${ordinary.map(_._1)}, pending variables: ${pending.map(_._1)}")
     scripts.foreach { script =>
       Out.lp_debug_info(s"CNF prefix script: ${Renderer.proof(script, RenderOptions(), sig)}")
@@ -508,9 +513,9 @@ object ClausificationEncoding {
       return Right(stage.copy(clause = earlierClause))
     }
 
-    val pendingBinders = vars2Lp(stage.pendingVars, ctx.variableMap, ctx.typeVars)
-    val before = lpTermBuilder.forall(pendingBinders, earlierClause.term)
-    val after = lpTermBuilder.forall(pendingBinders, stage.clause.term)
+    val pendingBinders = stage.pendingVars
+    val before = lpTermBuilder.forallMixed(pendingBinders, earlierClause.term)
+    val after = lpTermBuilder.forallMixed(pendingBinders, stage.clause.term)
     val (bridgeName, hypothesisName) = cnfBridgeNames(ctx, "boolean", cnfBridgeTakenNames(ctx, stage))
     val hypothesis = lpTermBuilder.localObj(hypothesisName)
     val proofSteps: Seq[LpProofScript] = if (useReflectiveCnfBooleanBridges) {
@@ -520,9 +525,9 @@ object ClausificationEncoding {
         Seq(Refine(LpTerm.App(Clausification.Terms.boolBridge[Level.Meta], bridgeArgs)), Reflexivity)
       } else {
         // if necessary, introduce pending variables and refine with them
-        val introduction = encClauseVariableIntroduction(pendingBinders.map(Lifting.OlVarM(_)),
+        val introduction = encClauseVariableIntroduction(pendingBinders.map(Lifting.liftOlVars),
           stage.clause.term, useTypedIntroduction, sig)
-        val premise = applyProofToVars(hypothesis, pendingBinders.map(_.name))
+        val premise = applyProofToBinders(hypothesis, pendingBinders)
         val bridge = LpTerm.App(Clausification.Terms.boolBridge[Level.Meta],
           bridgeArgs :+ Arg.Explicit(proofTermAsTacticArg(premise)))
         Seq(Assume(Seq(hypothesisName))) ++ introduction ++ Seq(Refine(bridge), Reflexivity)
@@ -532,7 +537,7 @@ object ClausificationEncoding {
       // build the pattern for the tactic applications
       // Use a distinct selector name so a quantified x does not capture the hole.
       val hole = lpTermBuilder.localObj(Name("booleanBody"))
-      val bodyPattern = RewritePattern(lpTermBuilder.forall(pendingBinders, hole), hole, searchInside = true)
+      val bodyPattern = RewritePattern(lpTermBuilder.forallMixed(pendingBinders, hole), hole, searchInside = true)
       val leftPattern = PatternBuilder.embedPatternInImp(bodyPattern, Side.Left)
       val rightPattern = PatternBuilder.embedPatternInImp(bodyPattern, Side.Right)
       // generate the actual tactic applications
@@ -542,7 +547,7 @@ object ClausificationEncoding {
     val proof: LpProofScript.Body = proofSteps.map(Left(_))
     val bridge = CnfBridge(bridgeName, LogicConst.Imp(before, after), proof,
       cnfBridgeParameters(ctx, stage, earlierClause, stage.clause), "boolean", stage.pendingVars.size)
-    Out.lp_debug_info(s"CNF step ${ctx.step.id}: Boolean bridge ${bridgeName.value}, pending variables ${stage.pendingVars.map(_._1)}")
+    Out.lp_debug_info(s"CNF step ${ctx.step.id}: Boolean bridge ${bridgeName.value}, pending variables ${stage.pendingVars.map(Lifting.liftOlVars).map(_.name)}")
     Out.lp_debug_info(s"CNF Boolean block script:\n${localCnfBridgeScripts(bridge).map(Renderer.proof(_, RenderOptions(), sig)).mkString("\n")}")
     Right(stage.copy(clause = earlierClause, replay = stage.replay :+ bridge))
   }
@@ -564,7 +569,9 @@ object ClausificationEncoding {
     if (!generalization.vacuous) {
       // Validate the prefix before either emitting a bridge or taking the
       // empty-plan shortcut, since both consume the innermost pending variable.
-      if (!stage.pendingVars.lastOption.contains(generalization.info.corrChildVar))
+      val (id, typ) = generalization.info.corrChildVar
+      val generalizedVariable = var2Lp(id, typ, ctx.variableMap, ctx.typeVars)
+      if (!stage.pendingVars.lastOption.contains(Left(generalizedVariable)))
         return Left(s"CNF step ${ctx.step.id}: generalization requires the recorded non-vacuous variable innermost in the pending prefix")
 
       val planned: Either[String, CnfGeneralizationPlan] = if (pointwiseGeneralization) {
@@ -596,7 +603,7 @@ object ClausificationEncoding {
       // Restore the before-body and consume just the generalized variable;
       // all other pending variables remain bound in either case.
       val pending = stage.pendingVars.dropRight(1)
-      Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored generalization ${generalization.info.corrChildVar._1}, pending variables ${pending.map(_._1)}")
+      Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored generalization ${generalization.info.corrChildVar._1}, pending variables ${pending.map(Lifting.liftOlVars).map(_.name)}")
       Right(stage.copy(clause = generalization.before, pendingVars = pending,
         replay = stage.replay ++ bridge))
     } else {
@@ -606,7 +613,7 @@ object ClausificationEncoding {
       }
       // A vacuous variable never enters the pending prefix. Restore only the
       // formula body, retaining both variable lists and the accumulated proof.
-      Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored vacuous binder ${generalization.info.corrChildVar._1}, pending variables ${stage.pendingVars.map(_._1)}")
+      Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored vacuous binder ${generalization.info.corrChildVar._1}, pending variables ${stage.pendingVars.map(Lifting.liftOlVars).map(_.name)}")
       Out.lp_debug_info(s"CNF vacuous binder script:\n${scripts.map(Renderer.proof(_, RenderOptions(), sig)).mkString("\n")}")
       Right(stage.copy(clause = generalization.before, replay = stage.replay ++ scripts.map(CnfTactic)))
     }
@@ -640,9 +647,7 @@ object ClausificationEncoding {
     // variables or searching for other occurrences of the selected body.
     val hole = lpTermBuilder.localObj(Name("x"))
     val bodyPattern = context.plug(RewritePattern(hole, hole))
-    val prefixedPattern = stage.pendingVars.foldRight(bodyPattern.LpTerm) { case ((id, typ), body) =>
-      LogicConst.Forall(Name(ctx.variableMap(id)) -> LpType.El(type2LP(typ, ctx.typeVars)), body)
-    }
+    val prefixedPattern = lpTermBuilder.forallMixed(stage.pendingVars, bodyPattern.LpTerm)
     val pattern = bodyPattern.copy(LpTerm = prefixedPattern)
 
     // Match the constant proposition in the goal, supplying only its binder
@@ -900,13 +905,13 @@ object ClausificationEncoding {
                                          sig: LpSig,
                                          useTypedIntroduction: Boolean): CnfBridge = {
     // The orchestrator has validated the non-vacuous innermost variable.
-    val pendingBinders = vars2Lp(stage.pendingVars, ctx.variableMap, ctx.typeVars)
+    val pendingBinders = stage.pendingVars
     val remainingBinders = pendingBinders.dropRight(1)
 
     // Before has its binder at the original site; After has the corresponding
     // free variable, which stays innermost in the consequent's pending prefix.
-    val antecedent = lpTermBuilder.forall(remainingBinders, generalization.before.term)
-    val consequent = lpTermBuilder.forall(pendingBinders, generalization.after.term)
+    val antecedent = lpTermBuilder.forallMixed(remainingBinders, generalization.before.term)
+    val consequent = lpTermBuilder.forallMixed(pendingBinders, generalization.after.term)
 
     val taken = cnfBridgeTakenNames(ctx, stage)
     val (bridgeName, hypothesisName) = cnfBridgeNames(ctx, "generalization", taken)
@@ -917,27 +922,29 @@ object ClausificationEncoding {
       case CnfRewritePlan(moves) =>
         // Keep the pending prefix bound and rewrite only the antecedent.
         val rewrites = moves.flatMap { move =>
-          val prefixedPattern = move.pattern.copy(LpTerm = lpTermBuilder.forall(remainingBinders, move.pattern.LpTerm))
+          val prefixedPattern = move.pattern.copy(LpTerm = lpTermBuilder.forallMixed(remainingBinders, move.pattern.LpTerm))
           val pattern = PatternBuilder.embedPatternInImp(prefixedPattern, Side.Left)
           Seq(Rewrite(Some(pattern), move.rule), Try(Simplify(onlyBeta = true)))
         }
         rewrites ++ Seq(assumeHypothesis, Refine(proofTermAsTacticArg(hypothesis)))
 
       case pointwise: CnfPointwisePlan =>
-        val introduction = encClauseVariableIntroduction(pendingBinders.map(Lifting.OlVarM(_)),
+        val introduction = encClauseVariableIntroduction(pendingBinders.map(Lifting.liftOlVars),
           generalization.after.term, useTypedIntroduction, sig)
         // The premise quantifies over the earlier pending variables. The
         // last binder is used inside the pointwise transformation.
-        val premise = applyProofToVars(hypothesis, remainingBinders.map(_.name))
+        val premise = applyProofToBinders(hypothesis, remainingBinders)
         val leafHypothesis = Name(LpSig.freshIfNeeded("leafHyp", taken + bridgeName.value + hypothesisName.value))
-        val proof = buildCnfPointwiseProof(pointwise, pendingBinders.last, proofTermAsTacticArg(premise),
+        val (id, typ) = generalization.info.corrChildVar
+        val generalizedVariable = var2Lp(id, typ, ctx.variableMap, ctx.typeVars)
+        val proof = buildCnfPointwiseProof(pointwise, generalizedVariable, proofTermAsTacticArg(premise),
           ctx.variableMap, ctx.typeVars, leafHypothesis)
         Seq(assumeHypothesis) ++ introduction :+ Refine(proof)
     }
     val bridge = CnfBridge(bridgeName, LogicConst.Imp(antecedent, consequent), bridgeBody.map(Left(_)),
       cnfBridgeParameters(ctx, stage, generalization.before, generalization.after),
       "generalization", stage.pendingVars.size)
-    Out.lp_debug_info(s"CNF step ${ctx.step.id}: generalization bridge ${bridgeName.value}, remaining pending variables ${stage.pendingVars.dropRight(1).map(_._1)}")
+    Out.lp_debug_info(s"CNF step ${ctx.step.id}: generalization bridge ${bridgeName.value}, remaining pending variables ${remainingBinders.map(Lifting.liftOlVars).map(_.name)}")
     Out.lp_debug_info(s"CNF generalization bridge script:\n${localCnfBridgeScripts(bridge).map(Renderer.proof(_, RenderOptions(), sig)).mkString("\n")}")
     bridge
   }

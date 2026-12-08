@@ -127,6 +127,13 @@ object lpTermBuilder {
   def forall(binders: Seq[Var[Level.Obj]], body: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
     binders.foldRight(body) { case (v, rest) => Forall(v.name -> LpType.El(olTy(v)), rest) }
 
+  /** Quantify mixed term/type binders in their given order, first outermost. */
+  def forallMixed(binders: Seq[Either[Var[Level.Obj], TyVar]], body: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+    binders.foldRight(body) {
+      case (Left(v), rest) => Forall(v.name -> LpType.El(olTy(v)), rest)
+      case (Right(v), rest) => TypeForall(v.name, rest)
+    }
+
   /** Wrap a meta-level type in Π binders over the given object variables. */
   def pi(binders: Seq[Var[Level.Obj]], body: LpType): LpType =
     if (binders.isEmpty) body else Pi(binders.map(Lifting.OlVarM(_)), body)
