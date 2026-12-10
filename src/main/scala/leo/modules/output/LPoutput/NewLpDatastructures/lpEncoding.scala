@@ -124,8 +124,6 @@ object TypeEncoding {
     */
   def safeEncTy(ty: Type, typeVars: TypeVariableContext = TypeVariableContext.unrestricted): Either[NotEncodable, OlMonoType] = {
     ty match {
-      case ComposedType(_, _) =>
-        Left(NotEncodable("Error: trying to encode ComposedType"))
       case ProductType(_) =>
         Left(NotEncodable("Error: trying to encode ProductType"))
       case PolyType(_) =>
