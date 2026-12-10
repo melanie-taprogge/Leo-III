@@ -419,11 +419,17 @@ object LPoutput {
 
         case leo.modules.calculus.FuncExt =>
           val editedLiterals = cl.furtherInfo.edLitBeforeAfter
-          val positiveReplay = editedLiterals.nonEmpty && editedLiterals.forall(_._1.polarity)
-          val support = if (positiveReplay) carryTypes else monomorphicReplay
-          replayWith(support) {
-            val encoding = encFuncExtPos(cl, cl.annotation.parents.head, editedLiterals, parentInLpEncID.head, sig.orig)
-            (toProofStepOld(cl, encStep, "FuncExt", encoding._1, encoding._2),outputInfo)
+          if (editedLiterals.exists { case (before, _) => !before.polarity }) {
+            // Report the unsupported branch before checking polymorphic replay.
+            (toProofStepOld(cl, encStep, "FuncExt", Left(Seq.empty),
+              Some("FuncExt can not be encoded: NFE literals unencoded")), outputInfo)
+          } else {
+            val positiveReplay = editedLiterals.nonEmpty && editedLiterals.forall(_._1.polarity)
+            val support = if (positiveReplay) carryTypes else monomorphicReplay
+            replayWith(support) {
+              val encoding = encFuncExtPos(cl, cl.annotation.parents.head, editedLiterals, parentInLpEncID.head, sig.orig)
+              (toProofStepOld(cl, encStep, "FuncExt", encoding._1, encoding._2),outputInfo)
+            }
           }
 
         case leo.modules.calculus.BoolExt => replayWith(carryTypes) {
@@ -460,40 +466,28 @@ object LPoutput {
           }
         }
 
-        case leo.modules.calculus.Simp => replayWith(
-          if (cl.furtherInfo.addInfoSimpRule.exists(Set("eqSimp", "paraSimp", "detUniInferences"))) carryTypes else monomorphicReplay
-        ) {
-          if (cl.furtherInfo.addInfoSimpRule.isDefined) {
-            if (cl.furtherInfo.addInfoSimpRule.get == "eqSimp") {
-//                  if (cl.furtherInfo.rwUnderBinder) {
-//                    (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), Some("Simp: This instance can not be encoded yet as it requires RW under Binder")),outputInfo)
-//                  }
-//                  else {
-                val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness)
-                (toProofStepOld(cl, encStep, s"FormulaSimp", lpProofScript(allSteps), notEncoded),outputInfo)
-//                  }
-            } else if (cl.furtherInfo.addInfoSimpRule.get == "paraSimp") {
-//                  if (cl.furtherInfo.rwUnderBinder) {
-//                    (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), Some("Simp: This instance can not be encoded yet as it requires RW under Binder")), outputInfo)
-//                  }
-//                  else {
-                val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness, Seq(cl.annotation.parents.head.cl.lits.length - 1))
-                (toProofStepOld(cl, encStep, s"FormulaSimp", lpProofScript(allSteps), notEncoded), outputInfo)
-//                  }
-            }else if (cl.furtherInfo.addInfoSimpRule.get == "detUniInferences") {
+        case leo.modules.calculus.Simp => cl.furtherInfo.addInfoSimpRule match {
+          case Some(simpRule @ ("eqSimp" | "paraSimp" | "detUniInferences")) => replayWith(carryTypes) {
+            if (simpRule == "eqSimp") {
+              val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness)
+              (toProofStepOld(cl, encStep, "FormulaSimp", lpProofScript(allSteps), notEncoded),outputInfo)
+            } else if (simpRule == "paraSimp") {
+              val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness, Seq(cl.annotation.parents.head.cl.lits.length - 1))
+              (toProofStepOld(cl, encStep, "FormulaSimp", lpProofScript(allSteps), notEncoded),outputInfo)
+            } else {
               val encProof = encodeDetUniSimp(cl.annotation.parents.head,cl,parentProofs.head,sig, useTypedIntroduction = useTypedIntroduction)
               encProof match {
                 case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "DetUniSimp", Left(scripts), None), outputInfo)
                 case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), Some(reason)), outputInfo)
               }
-            } else {
-              val annotation = Some(s"Simp: ${cl.furtherInfo.addInfoSimpRule.get} currently not encoded")
-              (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), annotation),outputInfo)
             }
-          } else {
+          }
+          case Some(simpRule) =>
+            val annotation = Some(s"Simp: $simpRule currently not encoded")
+            (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), annotation),outputInfo)
+          case None =>
             val annotation = Some("Simp: Unidentified formula simplification unencoded")
             (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), annotation),outputInfo)
-          }
         }
 
         case leo.modules.calculus.PreUni => replayWith(replayTypeSubstitution) {
