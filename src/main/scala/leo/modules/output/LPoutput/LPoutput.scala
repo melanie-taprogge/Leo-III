@@ -385,7 +385,7 @@ object LPoutput {
 
       rule match {
         case leo.modules.calculus.FullCNF | leo.modules.calculus.RenameCNF =>
-          replayWith(carryTypes) {
+          replayWith(carryTypes.copy(explicitTypeQuantification = true)) {
             encCnf(cl, parentProofs, sig, useTypedIntroduction, standaloneSubproofThreshold,
               namesInScope, useReflectiveCnfBooleanBridges, cnfReplayOptions) match {
               case Right(encoding) =>

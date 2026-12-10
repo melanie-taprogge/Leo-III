@@ -656,6 +656,9 @@ object ClausificationEncoding {
       return Right(stage.copy(clause = earlierClause))
     }
 
+    if (!useReflectiveCnfBooleanBridges && stage.pendingVars.exists(_.isRight))
+      return Left(s"CNF step ${ctx.step.id}: Boolean reconstruction beneath pending type binders requires the reflective backend")
+
     val pendingBinders = stage.pendingVars
     val before = lpTermBuilder.forallMixed(pendingBinders, earlierClause.term)
     val after = lpTermBuilder.forallMixed(pendingBinders, stage.clause.term)
