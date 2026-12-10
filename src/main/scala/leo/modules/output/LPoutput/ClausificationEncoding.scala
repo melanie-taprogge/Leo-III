@@ -94,18 +94,10 @@ object ClausificationEncoding {
 
   private val standaloneCnfBridgeNodeThreshold = 1500
 
-  private sealed trait CnfGeneralizationPlan {
-    def needsBridge: Boolean
-  }
-
-  private final case class CnfRewritePlan(moves: Vector[CnfQuantifierMove]) extends CnfGeneralizationPlan {
-    override def needsBridge: Boolean = moves.nonEmpty
-  }
-
   /** The quantified site and the enclosing connectives, ordered inside out. */
   private final case class CnfPointwisePlan(leaf: CnfPointwiseLeaf,
-                                            crossings: Vector[CnfPointwiseCrossing]) extends CnfGeneralizationPlan {
-    override def needsBridge: Boolean = crossings.nonEmpty || (leaf match {
+                                            crossings: Vector[CnfPointwiseCrossing]) {
+    def needsBridge: Boolean = crossings.nonEmpty || (leaf match {
       case CnfPointwiseTermLeaf(QuantExists, _, _) => true
       case _ => false
     })
@@ -337,7 +329,8 @@ object ClausificationEncoding {
     *
     * 1. Reorder the child's complete parameter prefix, then introduce ordinary
     *    parameters while leaving the recorded generalization prefix pending.
-    * 2. For each recorded generalization, in reverse source order:
+    * 2. For each recorded generalization, in reverse source order (the pointwise
+    *    backend groups uninterrupted runs into one endpoint implication):
     *    a. Prove H : π (Q(V, After) ⇒ Q(V, current)) by normalizing both bodies
     *       under their pending prefixes; refine H _ restores the after-state.
     *    b. Prove a generalization implication and refine it with a premise hole.
@@ -376,7 +369,7 @@ object ClausificationEncoding {
       return Left(s"CNF step ${step.id}: type generalization requires pointwise CNF reconstruction")
 
     // Undo each trailing Boolean block and its preceding generalization.
-    val generalizations = ctx.generalizations.reverseIterator
+    val generalizations = ctx.generalizations.reverseIterator.buffered
     while (generalizations.hasNext) {
       val generalization = generalizations.next()
       val afterBoolean = encCnfBooleanBlock(ctx, stage, generalization.after, sig, useTypedIntroduction,
@@ -386,8 +379,18 @@ object ClausificationEncoding {
           Out.lp_debug_info(reason)
           return Left(reason)
       }
-      stage = encCnfGeneralization(ctx, afterBoolean, generalization, sig, useTypedIntroduction,
-        pointwiseGeneralization) match {
+      val reconstructed = if (pointwiseGeneralization) {
+        val block = Vector.newBuilder[CnfGeneralization]
+        block += generalization
+        var before = generalization.before
+        while (generalizations.hasNext && before.term == generalizations.head.after.term) {
+          val preceding = generalizations.next()
+          block += preceding
+          before = preceding.before
+        }
+        encCnfGeneralizationBlock(ctx, afterBoolean, block.result(), sig, useTypedIntroduction)
+      } else encCnfRewriteGeneralization(ctx, afterBoolean, generalization, sig, useTypedIntroduction)
+      stage = reconstructed match {
         case Right(value) => value
         case Left(reason) =>
           Out.lp_debug_info(reason)
@@ -698,17 +701,10 @@ object ClausificationEncoding {
     Right(stage.copy(clause = earlierClause, replay = stage.replay :+ bridge))
   }
 
-  /** Restore one recorded before-state through a generalization bridge.
-    * A non-vacuous root universal needs only a stage update.
-    * Each non-vacuous event consumes one pending binder.
-    */
-  private def encCnfGeneralization(ctx: CnfContext,
-                                   stage: CnfStage,
-                                   generalization: CnfGeneralization,
-                                   sig: LpSig,
-                                   useTypedIntroduction: Boolean,
-                                   pointwiseGeneralization: Boolean): Either[String, CnfStage] = {
-    // The preceding Boolean block must have recovered this event's exact after-state.
+  /** Validate one event and restore its body and pending prefix. */
+  private def prepareCnfGeneralization(ctx: CnfContext,
+                                       stage: CnfStage,
+                                       generalization: CnfGeneralization): Either[String, CnfStage] = {
     if (stage.clause.term != generalization.after.term)
       return Left(s"CNF step ${ctx.step.id}: current body does not match the recorded generalization after-state")
 
@@ -719,57 +715,119 @@ object ClausificationEncoding {
       case typ: CnfTypeGeneralization =>
         Right(ctx.typeVars.binders(Seq(typ.info.corrChildTypeVar)).head)
     }
-    val binderName = generalizedBinder.fold(_.name, _.name)
-    if (!generalization.vacuous) {
-      // Validate the prefix before either emitting a bridge or taking the
-      // empty-plan shortcut, since both consume the innermost pending variable.
-      if (!stage.pendingVars.lastOption.contains(generalizedBinder))
-        return Left(s"CNF step ${ctx.step.id}: generalization requires the recorded non-vacuous variable innermost in the pending prefix")
+    if (!generalization.vacuous && !stage.pendingVars.lastOption.contains(generalizedBinder))
+      return Left(s"CNF step ${ctx.step.id}: generalization requires the recorded non-vacuous variable innermost in the pending prefix")
 
-      val planned: Either[String, CnfGeneralizationPlan] = if (pointwiseGeneralization) {
-        planCnfPointwiseGeneralization(ctx, generalization).map { plan =>
-          Out.lp_debug_info(s"CNF step ${ctx.step.id}: planned ${plan.crossings.size} pointwise crossing(s) for variable ${binderName.value}")
-          plan
-        }
-      } else generalization match {
-        case term: CnfTermGeneralization => planCnfQuantifierLifting(ctx, term).map { moves =>
-          Out.lp_debug_info(s"CNF step ${ctx.step.id}: planned ${moves.size} quantifier move(s) for variable ${binderName.value}")
-          moves.foreach { move =>
-            Out.lp_debug_info(s"CNF lifting move (body-relative): ${Renderer.proof(Rewrite(Some(move.pattern), move.rule), RenderOptions(), sig)}")
-          }
-          CnfRewritePlan(moves)
-        }
+    val pending = if (generalization.vacuous) stage.pendingVars else stage.pendingVars.dropRight(1)
+    Right(stage.copy(clause = generalization.before, pendingVars = pending))
+  }
+
+  /** Rewrite one event; vacuous binders use the pointwise block encoder. */
+  private def encCnfRewriteGeneralization(ctx: CnfContext,
+                                          stage: CnfStage,
+                                          generalization: CnfGeneralization,
+                                          sig: LpSig,
+                                          useTypedIntroduction: Boolean): Either[String, CnfStage] = {
+    if (generalization.vacuous)
+      return encCnfGeneralizationBlock(ctx, stage, Vector(generalization), sig, useTypedIntroduction)
+
+    prepareCnfGeneralization(ctx, stage, generalization).flatMap { restored =>
+      val planned = generalization match {
+        case term: CnfTermGeneralization => planCnfQuantifierLifting(ctx, term)
         case _: CnfTypeGeneralization =>
           Left(s"CNF step ${ctx.step.id}: type generalization requires pointwise CNF reconstruction")
       }
-      val plan = planned match {
-        case Right(value) => value
-        case Left(reason) => return Left(reason)
-      }
-      val bridge = if (!plan.needsBridge) {
-        // A root universal is already in the goal's pending prefix. Restoring
-        // its original binder changes only the stage representation.
-        Out.lp_debug_info(s"CNF step ${ctx.step.id}: root universal needs no generalization bridge")
-        None
-      } else {
-        Some(encCnfGeneralizationBridge(ctx, stage, generalization, plan, sig, useTypedIntroduction))
-      }
-      // Restore the before-body and consume just the generalized variable;
-      // all other pending variables remain bound in either case.
-      val pending = stage.pendingVars.dropRight(1)
-      Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored generalization ${binderName.value}, pending variables ${pending.map(Lifting.liftOlVars).map(_.name)}")
-      Right(stage.copy(clause = generalization.before, pendingVars = pending,
-        replay = stage.replay ++ bridge))
-    } else {
-      planCnfPointwiseGeneralization(ctx, generalization).map { plan =>
-        // A vacuous variable never enters the pending prefix. Even at the
-        // root, its quantifier needs an elimination proof to restore Before.
-        val bridge = encCnfGeneralizationBridge(ctx, stage, generalization, plan, sig, useTypedIntroduction)
-        Out.lp_debug_info(s"CNF step ${ctx.step.id}: restored vacuous binder ${binderName.value}, pending variables ${stage.pendingVars.map(Lifting.liftOlVars).map(_.name)}")
-        stage.copy(clause = generalization.before, replay = stage.replay :+ bridge)
+      planned.map { moves =>
+        if (moves.isEmpty) restored
+        else restored.copy(replay = restored.replay :+
+          encCnfRewriteGeneralizationBridge(ctx, stage, generalization, moves, sig))
       }
     }
   }
+
+  /** One endpoint implication for an uninterrupted block, in backward replay order.
+    * Introduce the final pending prefix once, then infer each intermediate goal
+    * from a pointwise refinement. No intermediate implication is declared.
+    */
+  private def encCnfGeneralizationBlock(ctx: CnfContext,
+                                        stage: CnfStage,
+                                        generalizations: Vector[CnfGeneralization],
+                                        sig: LpSig,
+                                        useTypedIntroduction: Boolean): Either[String, CnfStage] = {
+    var restored = stage
+    val planned = Vector.newBuilder[(CnfGeneralization, CnfPointwisePlan)]
+    val events = generalizations.iterator
+    while (events.hasNext) {
+      val generalization = events.next()
+      val next = prepareCnfGeneralization(ctx, restored, generalization) match {
+        case Right(value) => value
+        case Left(reason) => return Left(reason)
+      }
+      planCnfPointwiseGeneralization(ctx, generalization) match {
+        case Left(reason) => return Left(reason)
+        case Right(plan) =>
+          planned += ((generalization, plan))
+          restored = next
+      }
+    }
+    val steps = planned.result()
+    // Entirely root-universal blocks still need no proof: their prefixes
+    // and bodies already describe the same quantified proposition.
+    if (steps.forall { case (event, plan) => !event.vacuous && !plan.needsBridge })
+      return Right(restored)
+
+    val antecedent = lpTermBuilder.forallMixed(restored.pendingVars, restored.clause.term)
+    val consequent = lpTermBuilder.forallMixed(stage.pendingVars, stage.clause.term)
+    val taken = cnfBridgeTakenNames(ctx, stage)
+    val (bridgeName, hypothesisName) = cnfBridgeNames(ctx, "generalization", taken)
+    val leafName = Name(LpSig.freshIfNeeded("leafHyp", taken + bridgeName.value + hypothesisName.value))
+    val hypothesis = lpTermBuilder.localObj(hypothesisName)
+    val introduction = encClauseVariableIntroduction(stage.pendingVars.map(Lifting.liftOlVars),
+      stage.clause.term, useTypedIntroduction, sig)
+
+    // The earliest root universals can be instantiated directly on the source
+    // premise, without extra refinements. This also covers vacuous universals.
+    val (rootSteps, otherSteps) = steps.reverse.span { case (_, plan) =>
+      plan.crossings.isEmpty && (plan.leaf match {
+        case CnfPointwiseTermLeaf(QuantExists, _, _) => false
+        case _ => true
+      })
+    }
+    val premise = proofTermAsTacticArg(applyProofToBinders(hypothesis, restored.pendingVars))
+    val closing = rootSteps.foldLeft(premise) { case (proof, (event, _)) =>
+      val argument: Arg[Level.Meta] = cnfGeneralizationInstance(ctx, event) match {
+        case Left(term) => Arg.Explicit(LpTerm.Obj(term))
+        case Right(typ) => Arg.ExplicitTypeArg(typ)
+      }
+      LpTerm.App[Level.Meta](proof, Seq(argument))
+    }
+    val backwards = otherSteps.reverse
+    val refinements = backwards.zipWithIndex.map { case ((event, plan), index) =>
+      val premiseProof = if (index == backwards.size - 1) closing else LpTerm.Wildcard[Level.Meta]()
+      Refine(buildCnfPointwiseProof(plan, cnfGeneralizationInstance(ctx, event),
+        premiseProof, ctx.variableMap, ctx.typeVars, leafName))
+    }
+    val conclusion = if (backwards.isEmpty) Seq(Refine(closing)) else refinements
+    val proof = Seq(Assume(Seq(hypothesisName))) ++ introduction ++ conclusion
+    val bridge = CnfBridge(bridgeName, LogicConst.Imp(antecedent, consequent), proof.map(Left(_)),
+      cnfBridgeParameters(ctx, stage, restored.clause, stage.clause), "generalization", stage.pendingVars.size)
+    Out.lp_debug_info(s"CNF step ${ctx.step.id}: grouped ${steps.size} generalizations in ${bridgeName.value}")
+    Right(restored.copy(replay = restored.replay :+ bridge))
+  }
+
+  /** Use the recorded variable, or the existing inhabitant for a vacuous binder. */
+  private def cnfGeneralizationInstance(ctx: CnfContext,
+                                         generalization: CnfGeneralization): Either[LpTerm[Level.Obj], OlMonoType] =
+    generalization match {
+      case term: CnfTermGeneralization =>
+        val (id, typ) = term.info.corrChildVar
+        Left(if (term.vacuous)
+          LpTerm.App[Level.Obj](ND.Terms.lpWitnessCon[Level.Obj],
+            Seq(Arg.ExplicitTypeArg(type2LP(typ, ctx.typeVars))))
+        else var2Lp(id, typ, ctx.variableMap, ctx.typeVars))
+      case typ: CnfTypeGeneralization =>
+        Right(if (typ.vacuous) HolBaseTypes.I else ctx.typeVars.resolve(typ.info.corrChildTypeVar))
+    }
 
   /** Plan forward lifting from the recorded quantifier to the formula root,
     * with one body-relative selector per rewrite, in innermost-first order.
@@ -1020,18 +1078,14 @@ object ClausificationEncoding {
     LpTerm.App[Level.Meta](transform, Seq(Arg.Explicit(premiseProof)))
   }
 
-  /** Record a generalization implication, keeping the remaining variables
-    * bound. Vacuous events retain the entire pending prefix on both sides.
-    */
-  private def encCnfGeneralizationBridge(ctx: CnfContext,
-                                         stage: CnfStage,
-                                         generalization: CnfGeneralization,
-                                         plan: CnfGeneralizationPlan,
-                                         sig: LpSig,
-                                         useTypedIntroduction: Boolean): CnfBridge = {
-    // Only non-vacuous events have an innermost pending variable to consume.
+  /** Record a rewrite implication, keeping the remaining variables bound. */
+  private def encCnfRewriteGeneralizationBridge(ctx: CnfContext,
+                                                stage: CnfStage,
+                                                generalization: CnfGeneralization,
+                                                moves: Vector[CnfQuantifierMove],
+                                                sig: LpSig): CnfBridge = {
     val pendingBinders = stage.pendingVars
-    val remainingBinders = if (generalization.vacuous) pendingBinders else pendingBinders.dropRight(1)
+    val remainingBinders = pendingBinders.dropRight(1)
 
     // Before has its binder at the original site. A non-vacuous After keeps
     // its instance variable in the consequent's innermost pending binder.
@@ -1043,38 +1097,13 @@ object ClausificationEncoding {
     val hypothesis = lpTermBuilder.localObj(hypothesisName)
     val assumeHypothesis = Assume(Seq(hypothesisName))
 
-    val bridgeBody: Seq[LpProofScript] = plan match {
-      case CnfRewritePlan(moves) =>
-        // Keep the pending prefix bound and rewrite only the antecedent.
-        val rewrites = moves.flatMap { move =>
-          val prefixedPattern = move.pattern.copy(LpTerm = lpTermBuilder.forallMixed(remainingBinders, move.pattern.LpTerm))
-          val pattern = PatternBuilder.embedPatternInImp(prefixedPattern, Side.Left)
-          Seq(Rewrite(Some(pattern), move.rule), Try(Simplify(onlyBeta = true)))
-        }
-        rewrites ++ Seq(assumeHypothesis, Refine(proofTermAsTacticArg(hypothesis)))
-
-      case pointwise: CnfPointwisePlan =>
-        val introduction = encClauseVariableIntroduction(pendingBinders.map(Lifting.liftOlVars),
-          generalization.after.term, useTypedIntroduction, sig)
-        // Instantiate every pending premise variable. A vacuous leaf uses
-        // HOL's inhabitant el A for terms, or the monotype ι for types.
-        val premise = applyProofToBinders(hypothesis, remainingBinders)
-        val leafHypothesis = Name(LpSig.freshIfNeeded("leafHyp", taken + bridgeName.value + hypothesisName.value))
-        val instance: Either[LpTerm[Level.Obj], OlMonoType] = generalization match {
-          case term: CnfTermGeneralization =>
-            val (id, typ) = term.info.corrChildVar
-            val argument = if (term.vacuous)
-              LpTerm.App[Level.Obj](ND.Terms.lpWitnessCon[Level.Obj],
-                Seq(Arg.ExplicitTypeArg(type2LP(typ, ctx.typeVars))))
-            else var2Lp(id, typ, ctx.variableMap, ctx.typeVars)
-            Left(argument)
-          case typ: CnfTypeGeneralization =>
-            Right(if (typ.vacuous) HolBaseTypes.I else ctx.typeVars.resolve(typ.info.corrChildTypeVar))
-        }
-        val proof = buildCnfPointwiseProof(pointwise, instance, proofTermAsTacticArg(premise),
-          ctx.variableMap, ctx.typeVars, leafHypothesis)
-        Seq(assumeHypothesis) ++ introduction :+ Refine(proof)
+    // Keep the pending prefix bound and rewrite only the antecedent.
+    val rewrites = moves.flatMap { move =>
+      val prefixedPattern = move.pattern.copy(LpTerm = lpTermBuilder.forallMixed(remainingBinders, move.pattern.LpTerm))
+      val pattern = PatternBuilder.embedPatternInImp(prefixedPattern, Side.Left)
+      Seq(Rewrite(Some(pattern), move.rule), Try(Simplify(onlyBeta = true)))
     }
+    val bridgeBody = rewrites ++ Seq(assumeHypothesis, Refine(proofTermAsTacticArg(hypothesis)))
     val bridge = CnfBridge(bridgeName, LogicConst.Imp(antecedent, consequent), bridgeBody.map(Left(_)),
       cnfBridgeParameters(ctx, stage, generalization.before, generalization.after),
       "generalization", stage.pendingVars.size)

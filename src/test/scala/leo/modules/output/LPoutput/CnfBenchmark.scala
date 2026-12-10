@@ -371,7 +371,8 @@ object CnfBenchmark {
           "typed_introduction" -> variant.typedIntroduction.toString, "explicit_types" -> variant.explicitTypes.toString,
           "pointwise_generalization" -> variant.pointwise.toString, "reflective_boolean" -> variant.reflection.toString,
           "standalone_generalization" -> variant.standaloneGeneralization.toString,
-          "standalone_boolean" -> variant.standaloneBoolean.toString, "markers" -> config.markers.toString,
+          "standalone_boolean" -> variant.standaloneBoolean.toString,
+          "markers" -> config.markers.toString,
           "cnf_mode" -> "FullCNF", "renaming" -> "false", "leo_version" -> Configuration.VERSION)
         native match {
           case None => generation.row(row ++ Map("status" -> "input_or_clausification_failed"))
