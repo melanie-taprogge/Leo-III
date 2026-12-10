@@ -105,13 +105,18 @@ object ClausificationEncoding {
   /** The quantified site and the enclosing connectives, ordered inside out. */
   private final case class CnfPointwisePlan(leaf: CnfPointwiseLeaf,
                                             crossings: Vector[CnfPointwiseCrossing]) extends CnfGeneralizationPlan {
-    override def needsBridge: Boolean = crossings.nonEmpty || leaf.polarity == QuantExists
+    override def needsBridge: Boolean = crossings.nonEmpty || (leaf match {
+      case CnfPointwiseTermLeaf(QuantExists, _, _) => true
+      case _ => false
+    })
   }
 
-  /** The explicit predicate abstraction at the recorded quantifier. */
-  private final case class CnfPointwiseLeaf(polarity: QuantPolarity,
-                                            quantifiedType: Type,
-                                            predicate: Term)
+  /** The explicit term or type predicate abstraction at the recorded quantifier. */
+  private sealed trait CnfPointwiseLeaf
+  private final case class CnfPointwiseTermLeaf(polarity: QuantPolarity,
+                                                quantifiedType: Type,
+                                                predicate: Term) extends CnfPointwiseLeaf
+  private final case class CnfPointwiseTypeLeaf(predicate: Term) extends CnfPointwiseLeaf
 
   private sealed trait CnfPointwiseConnective
   private case object CnfPointwiseAnd extends CnfPointwiseConnective
@@ -837,21 +842,20 @@ object ClausificationEncoding {
     * and collect the connectives and siblings needed for pointwise lifting.
     */
   private def planCnfPointwiseGeneralization(ctx: CnfContext,
-                                             generalization: CnfTermGeneralization): Either[String, CnfPointwisePlan] = {
+                                             generalization: CnfGeneralization): Either[String, CnfPointwisePlan] = {
     val position = generalization.occurrence.position
     val before = position.cl
     if (before.lits.size != 1 || position.litIdx != 0 || position.side != Literal.leftSide ||
         !before.lits.head.polarity || before.lits.head.equational)
       return Left(s"CNF step ${ctx.step.id}: pointwise lifting requires a recorded single positive formula literal")
 
-    val polarity = generalization.info.polarity
-    val path = polarity match {
-      case QuantUniv => position.pos.seq
-      case QuantExists =>
+    val path = generalization match {
+      case term: CnfTermGeneralization if term.info.polarity == QuantExists =>
         // The transformation starts at the whole negated existential.
         if (!position.pos.seq.lastOption.contains(1))
           return Left(s"CNF step ${ctx.step.id}: negative-existential position must end in negation argument 1")
         position.pos.seq.dropRight(1)
+      case _ => position.pos.seq
     }
 
     // Prepend each crossing so the proof builder can lift from the leaf outward.
@@ -876,16 +880,25 @@ object ClausificationEncoding {
       current = child
     }
 
-    val (quantifiedType, predicate) = (polarity, current) match {
-      case (QuantUniv, Forall(predicate @ (typ :::> _))) => (typ, predicate)
-      case (QuantExists, Not(Exists(predicate @ (typ :::> _)))) => (typ, predicate)
-      case _ =>
-        return Left(s"CNF step ${ctx.step.id}: pointwise lifting position does not select the expected universal or negated existential with an explicit predicate abstraction")
+    val leaf = generalization match {
+      case term: CnfTermGeneralization =>
+        val (quantifiedType, predicate) = (term.info.polarity, current) match {
+          case (QuantUniv, Forall(predicate @ (typ :::> _))) => (typ, predicate)
+          case (QuantExists, Not(Exists(predicate @ (typ :::> _)))) => (typ, predicate)
+          case _ =>
+            return Left(s"CNF step ${ctx.step.id}: pointwise lifting position does not select the expected universal or negated existential with an explicit predicate abstraction")
+        }
+        if (quantifiedType != term.info.corrChildVar._2)
+          return Left(s"CNF step ${ctx.step.id}: pointwise lifting quantifier type does not match the recorded variable type")
+        CnfPointwiseTermLeaf(term.info.polarity, quantifiedType, predicate)
+      case _: CnfTypeGeneralization => current match {
+        case TyForall(predicate @ TypeLambda(_)) => CnfPointwiseTypeLeaf(predicate)
+        case _ =>
+          return Left(s"CNF step ${ctx.step.id}: pointwise lifting position does not select a type universal with an explicit type abstraction")
+      }
     }
-    if (quantifiedType != generalization.info.corrChildVar._2)
-      return Left(s"CNF step ${ctx.step.id}: pointwise lifting quantifier type does not match the recorded variable type")
 
-    Right(CnfPointwisePlan(CnfPointwiseLeaf(polarity, quantifiedType, predicate), crossings.toVector))
+    Right(CnfPointwisePlan(leaf, crossings.toVector))
   }
 
   /** Lift the leaf proof through its enclosing connectives, grouping
@@ -897,7 +910,12 @@ object ClausificationEncoding {
                                      variableMap: Map[Int, String],
                                      typeVars: TypeVariableContext,
                                      leafHypothesisName: Name): LpTerm[Level.Meta] = {
-    val leaf = plan.leaf
+    // Type leaves can be planned, but their proof construction is not enabled yet.
+    val leaf = plan.leaf match {
+      case term: CnfPointwiseTermLeaf => term
+      case _: CnfPointwiseTypeLeaf =>
+        throw new IllegalStateException("CNF type-opening proof construction is not enabled")
+    }
     val quantifier = leaf.polarity match {
       case QuantUniv => Forall(leaf.predicate)
       case QuantExists => Exists(leaf.predicate)
@@ -1029,7 +1047,7 @@ object ClausificationEncoding {
         val leafHypothesis = Name(LpSig.freshIfNeeded("leafHyp", taken + bridgeName.value + hypothesisName.value))
         val instance: LpTerm[Level.Obj] = if (generalization.vacuous)
           LpTerm.App[Level.Obj](ND.Terms.lpWitnessCon[Level.Obj],
-            Seq(Arg.ExplicitTypeArg(type2LP(pointwise.leaf.quantifiedType, ctx.typeVars))))
+            Seq(Arg.ExplicitTypeArg(type2LP(generalization.info.corrChildVar._2, ctx.typeVars))))
         else {
           val (id, typ) = generalization.info.corrChildVar
           var2Lp(id, typ, ctx.variableMap, ctx.typeVars)
