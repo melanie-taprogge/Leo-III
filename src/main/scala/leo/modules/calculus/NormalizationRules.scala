@@ -35,33 +35,9 @@ object DefExpSimp extends CalculusRule {
     Simp.normalize(t.δ_expand_upTo(symb).betaNormalize.etaExpand)
   }
 
-  final case class ExpansionResult(simplified: Term, expanded: Term, rwUnderBinder: Boolean,
-                                   trace: DefinitionExpansionTrace)
-
   final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Boolean, Term) = {
     val symb: Set[Signature.Key] = Set(sig("?").key, sig("&").key, sig("=>").key)
-    finishExpansion(t.δ_expand_upTo(symb))
-  }
-
-  final def apply_andTrack(t: Term, context: DefinitionExpansionContext)
-                         (implicit sig: Signature): (Term, Boolean, Term) = {
-    val result = applyWithTrace(t, context)
-    (result.simplified, result.rwUnderBinder, result.expanded)
-  }
-
-  final def applyWithTrace(t: Term, context: DefinitionExpansionContext)
-                         (implicit sig: Signature): ExpansionResult = {
-    context.checkSignature(sig)
-    val symb: Set[Signature.Key] = Set(sig("?").key, sig("&").key, sig("=>").key)
-    val uses = Vector.newBuilder[DefinitionUse]
-    val raw = t.δ_expand_upTo(symb, Some(context), Position.root, Some(uses))
-    val trace = DefinitionExpansionTrace(t, uses.result())
-    val (simplified, rwUnderBinder, expanded) = finishExpansion(raw)
-    ExpansionResult(simplified, expanded, rwUnderBinder, trace)
-  }
-
-  private def finishExpansion(raw: Term)(implicit sig: Signature): (Term, Boolean, Term) = {
-    val expanded = raw.betaNormalize.etaExpand
+    val expanded = t.δ_expand_upTo(symb).betaNormalize.etaExpand
     val (simplified, rwUnderBinder) = Simp.normalize_rwUnderBinder(expanded)
     (simplified, rwUnderBinder, expanded)
   }

@@ -11,9 +11,6 @@ import leo.modules.indexing.ClauseFeature
   * Created by lex on 20.02.16.
   */
 trait State[T <: ClauseProxy] extends FVState[T] {
-  /** Shared by the early conjecture pass and ordinary preprocessing. */
-  def definitionExpansionContext: DefinitionExpansionContext
-
   /////////////////////
   // Unprocessed/processed management
   /////////////////////
@@ -130,7 +127,6 @@ object State {
 
 protected[prover] class StateImpl[T <: ClauseProxy](final val sig: Signature) extends FVStateImpl[T](sig) with State[T]{
   import scala.collection.mutable
-  final lazy val definitionExpansionContext: DefinitionExpansionContext = new DefinitionExpansionContext(sig)
   /////////// internal fields ///////////////
   /////////////////////
   // Unprocessed/processed management

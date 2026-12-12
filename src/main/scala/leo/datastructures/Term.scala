@@ -1,6 +1,5 @@
 package leo.datastructures
 
-import scala.collection.mutable.Builder
 import scala.language.implicitConversions
 
 /**
@@ -66,19 +65,7 @@ trait Term extends Pretty with Prettier {
   /** Exhaustively expands all symbols except for those in `symbs` which are
     * defined by its definitions.
     * This may not terminate for recursively defined symbols. */
-  final def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term =
-    δ_expand_upTo(symbs, None)
-
-  /** Internal cache path for DefExpSimp's fixed unfolding policy. The context
-    * belongs to the same signature and one fixed-input-definition lifetime. */
-  private[leo] final def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext])
-                                     (implicit sig: Signature): Term =
-    δ_expand_upTo(symbs, context, Position.root, None)
-
-  private[leo] def δ_expand_upTo(symbs: Set[Signature.Key], context: Option[DefinitionExpansionContext],
-                               position: Position, uses: Option[Builder[DefinitionUse, Vector[DefinitionUse]]])(implicit sig: Signature): Term
-
-  def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term, Seq[Signature.Key])
+  def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term
 
   //////////////////////////
   // Queries on terms

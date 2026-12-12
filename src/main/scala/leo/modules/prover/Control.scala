@@ -1,6 +1,6 @@
 package leo.modules.control
 
-import leo.datastructures.{AnnotatedClause, DefinitionExpansionContext, Signature, Term, Type, FurtherInfo}
+import leo.datastructures.{AnnotatedClause, Signature, Term, Type, FurtherInfo}
 import leo.datastructures.TPTP.AnnotatedFormula
 import leo.modules.prover.{Interaction, RunStrategy, State}
 import leo.modules.{FVState, GeneralState, myAssert}
@@ -34,7 +34,6 @@ object Control {
   @inline final def cnfSet(cls: Set[AnnotatedClause])(implicit state: LocalState): Set[AnnotatedClause] = inferenceControl.CNFControl.cnfSet(cls)(state)
   @inline final def exhaustiveCnfSimpSet(cls: Set[AnnotatedClause])(implicit state: State[AnnotatedClause]): Set[AnnotatedClause] = inferenceControl.CNFControl.exhaustiveCnfSimpSet(cls)(state)
   @inline final def expandDefinitions(cl: AnnotatedClause)(implicit sig: Signature): AnnotatedClause = inferenceControl.SimplificationControl.expandDefinitions(cl)(sig)
-  @inline final def expandDefinitions(cl: AnnotatedClause, context: DefinitionExpansionContext)(implicit sig: Signature): AnnotatedClause = inferenceControl.SimplificationControl.expandDefinitions(cl, context)(sig)
   @inline final def miniscope(cl: AnnotatedClause)(implicit sig: Signature): AnnotatedClause = inferenceControl.SimplificationControl.miniscope(cl)(sig)
   @inline final def switchPolarity(cl: AnnotatedClause): AnnotatedClause = inferenceControl.SimplificationControl.switchPolarity(cl)
   @inline final def liftEq(cl: AnnotatedClause)(implicit sig: Signature): AnnotatedClause = inferenceControl.SimplificationControl.liftEq(cl)(sig)
@@ -1941,28 +1940,15 @@ package inferenceControl {
     }
 
 
-    final def expandDefinitions(cl: AnnotatedClause)(implicit sig: Signature): AnnotatedClause =
-      expandDefinitions0(cl, None)
-
-    final def expandDefinitions(cl: AnnotatedClause, context: DefinitionExpansionContext)
-                               (implicit sig: Signature): AnnotatedClause =
-      expandDefinitions0(cl, Some(context))
-
-    private def expandDefinitions0(cl: AnnotatedClause, context: Option[DefinitionExpansionContext])
-                                  (implicit sig: Signature): AnnotatedClause = {
+    final def expandDefinitions(cl: AnnotatedClause)(implicit sig: Signature): AnnotatedClause = {
       if (cl.annotation.fromRule != null && cl.annotation.fromRule == DefExpSimp) cl
       else {
         assert(Clause.unit(cl.cl))
         val lit = cl.cl.lits.head
         assert(!lit.equational)
-        val traced = context.map(cache => DefExpSimp.applyWithTrace(lit.left, cache)(sig))
-        val (newleft, rwUnderBinder0, addInforDefExp) = traced match {
-          case Some(expansion) => (expansion.simplified, expansion.rwUnderBinder, expansion.expanded)
-          case None => DefExpSimp.apply_andTrack(lit.left)(sig)
-        }
+        val (newleft, rwUnderBinder0, addInforDefExp) = DefExpSimp.apply_andTrack(lit.left)(sig)
         val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), rwUnderBinder = rwUnderBinder0)
         furtherInfo.addInfoDefExp = Some(Literal(addInforDefExp, lit.polarity))
-        furtherInfo.definitionExpansionTrace = traced.map(_.trace)
         val result = AnnotatedClause(Clause(Literal(newleft, lit.polarity)), Role_Plain, InferredFrom(DefExpSimp, cl), cl.properties, furtherInfo)
         Out.trace(s"Def expansion: ${result.pretty(sig)}")
         result
