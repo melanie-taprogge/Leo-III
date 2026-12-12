@@ -72,6 +72,13 @@ object ToTHF {
 
     def typeName(scope: Int): String = types(scope - 1)
 
+    def withTypeVariables[A](variables: Iterable[Int])(render: => A): A = {
+      val previous = types
+      val size = variables.foldLeft(types.size)(math.max)
+      types = types ++ typeBinders(size - types.size)
+      try render finally types = previous
+    }
+
     def withinTypes[A](binders: Seq[String])(render: => A): A = {
       val previous = types
       types = binders.reverse.toList ::: previous
@@ -312,7 +319,7 @@ object ToTHF {
       require(binderPath.litIdx >= 0 && binderPath.litIdx < parent.lits.size, "Invalid Skolem binder literal index.")
       val literal = parent.lits(binderPath.litIdx)
       val term = if (binderPath.side == Literal.leftSide) literal.left else literal.right
-      implicit val names: BinderNames = new BinderNames(parent.implicitlyBound.size, parent.typeVars.size)
+      implicit val names: BinderNames = new BinderNames(parent.implicitlyBound.size, parent.typeVars.maxOption.getOrElse(0))
       val (_, parentVars) = clauseVarsToTPTP(parent.implicitlyBound, typeToTHF1(_)(sig))
 
       def selectedBinder(t: Term, bVars: Map[Int, String], tyVarCount: Int): String = data match {
@@ -323,11 +330,20 @@ object ToTHF {
             case _ => throw new IllegalArgumentException("Term Skolem binder path must identify a term quantifier.")
           }
           val binderName = names.termBinders(Seq(ty)).head._1
-          s"skolemize($binderName,$$thf(${toTPTP0(replacement, tyVarCount, bVars)(sig)}))"
-        case CoreCNF.TypeSkolemData(replacement, _) =>
+          // An early conjunction selection can drop variables which the already
+          // allocated Skolem function still takes as dependency parameters.
+          val extraVars = replacement.fv.toSeq.filterNot(v => bVars.contains(v._1)).sortBy(_._1)
+          val extraNames = names.termBinders(extraVars.map(_._2)).map(_._1)
+          val replacementVars = bVars ++ extraVars.map(_._1).zip(extraNames)
+          val rendered = names.withTypeVariables(replacement.tyFV) {
+            toTPTP0(replacement, tyVarCount, replacementVars)(sig)
+          }
+          s"skolemize($binderName,$$thf($rendered))"
+        case CoreCNF.TypeSkolemData(replacement, tyFvs) =>
           require(TyForall.unapply(t).nonEmpty, "Type Skolem binder path must identify a type quantifier.")
           val binderName = names.typeBinders(1).head
-          s"skolemize($binderName,$$thf(${typeToTHF1(replacement)(sig)}))"
+          val rendered = names.withTypeVariables(tyFvs) { typeToTHF1(replacement)(sig) }
+          s"skolemize($binderName,$$thf($rendered))"
       }
 
       // Render branches before the recorded path to advance the same counters as the parent printer.
@@ -396,7 +412,7 @@ object ToTHF {
   final def toTPTP(name: String, cl: Clause, role: Role, clauseAnnotation: ClauseAnnotation = null,
                   uniqueBinderNames: Boolean = false)(sig: Signature): String = {
     implicit val names: BinderNames =
-      if (uniqueBinderNames) new BinderNames(cl.implicitlyBound.size, cl.typeVars.size) else null
+      if (uniqueBinderNames) new BinderNames(cl.implicitlyBound.size, cl.typeVars.maxOption.getOrElse(0)) else null
     val sb = new StringBuffer()
     val freeVarsExist = cl.implicitlyBound.nonEmpty || cl.typeVars.nonEmpty
     if (freeVarsExist) {

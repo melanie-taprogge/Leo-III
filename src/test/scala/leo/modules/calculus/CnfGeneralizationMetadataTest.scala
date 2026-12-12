@@ -11,8 +11,17 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     Clause(Literal(term, true))
   }
 
+  private def moves(step: CoreCNF.CnfStep): Seq[MoveQuantStep] = {
+    val quants = step match {
+      case CoreCNF.CnfSegment(_, _, info) => info.addInfoQuants
+      case CoreCNF.Skolemization(_, _, _, _, info) => info.addInfoQuants
+      case _: CoreCNF.Projection => Vector.empty
+    }
+    quants.collect { case q: MoveQuantStep => q }
+  }
+
   private def moves(result: CoreCNF.CnfResolution): Seq[MoveQuantStep] =
-    result.steps.flatMap(_.addInfo.addInfoQuants.collect { case q: MoveQuantStep => q })
+    result.steps.flatMap(step => moves(step))
 
   private def at(term: Term, position: Position): Term = {
     if (position == Position.root) term
@@ -44,7 +53,7 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     occurrence
   }
 
-  test("Nested generalizations retain complete contexts in source order without extra steps", Checked) {
+  test("Nested generalizations retain their branch context in source order", Checked) {
     implicit val sig: Signature = getFreshSignature
     val parent = input("a & ((![X]:(![Y]:r(X,Y))) | b)")
     val result = FullCNF(freshVarGen(parent), parent)
@@ -52,12 +61,13 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     assert(recorded.size == 2)
     val first = checkOccurrence(recorded.head)
     val second = checkOccurrence(recorded(1))
-    assert(result.steps.size == 1 && result.steps.head.skolem.isEmpty)
-    assert(first.position.cl == parent)
-    assert(first.position.pos == Position.root.argPos(2).argPos(1))
+    val segment = result.steps.collect { case s: CoreCNF.CnfSegment => s }
+    assert(segment.size == 1)
+    assert(first.position.cl == result.steps(segment.head.parent - 1).after)
+    assert(first.position.pos == Position.root.argPos(1))
     assert(second.position.pos == first.position.pos)
     assert(second.position.cl == first.after)
-    assert(second.after == result.steps.head.after)
+    assert(second.after == segment.head.after)
     assert(recorded.map(_.corrChildVar._1).distinct.size == 2)
   }
 
@@ -65,35 +75,35 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     implicit val sig: Signature = getFreshSignature
     val parent = input("![X]:(?[Y]:(![Z]:r(X,Y,Z)))")
     val result = FullCNF(freshVarGen(parent), parent)
-    assert(result.steps.map(_.skolem.nonEmpty) == Seq(false, true, false))
-    assert(result.steps.map(_.addInfo.addInfoQuants.count(_.isInstanceOf[MoveQuantStep])) == Seq(1, 0, 1))
+    assert(result.steps.map(_.isInstanceOf[CoreCNF.Skolemization]) == Seq(false, true, false))
+    assert(result.steps.map(step => moves(step).size) == Seq(1, 0, 1))
     val recorded = moves(result).map(checkOccurrence)
     assert(recorded.head.position.cl == parent)
     assert(recorded.head.after == result.steps.head.after)
     assert(recorded(1).position.cl == result.steps(1).after)
     assert(recorded(1).after == result.steps.last.after)
-    assert(result.steps(1).skolem.get._2.cl == result.steps.head.after)
+    assert(result.steps(1).asInstanceOf[CoreCNF.Skolemization].position.cl == result.steps.head.after)
   }
 
   test("A generalization between two Skolemizations is emitted only in the intervening CNF metadata", Checked) {
     implicit val sig: Signature = getFreshSignature
     val parent = input("?[X]:(![Y]:(?[Z]:r(X,Y,Z)))")
     val result = FullCNF(freshVarGen(parent), parent)
-    assert(result.steps.map(_.skolem.nonEmpty) == Seq(true, false, true))
-    assert(result.steps.map(_.addInfo.addInfoQuants.count(_.isInstanceOf[MoveQuantStep])) == Seq(0, 1, 0))
+    assert(result.steps.map(_.isInstanceOf[CoreCNF.Skolemization]) == Seq(true, false, true))
+    assert(result.steps.map(step => moves(step).size) == Seq(0, 1, 0))
     val recorded = moves(result)
     assert(recorded.size == 1)
     val occurrence = checkOccurrence(recorded.head)
     assert(occurrence.position.cl == result.steps.head.after)
     assert(occurrence.after == result.steps(1).after)
-    assert(result.steps.last.skolem.get._2.cl == occurrence.after)
+    assert(result.steps.last.asInstanceOf[CoreCNF.Skolemization].position.cl == occurrence.after)
   }
 
   test("A generalization preserves its pending Skolem sibling in both intermediate clauses", Checked) {
     implicit val sig: Signature = getFreshSignature
     val parent = input("(![X]:p(X)) | (?[Y]:q(Y))")
     val result = FullCNF(freshVarGen(parent), parent)
-    assert(result.steps.map(_.skolem.nonEmpty) == Seq(false, true))
+    assert(result.steps.map(_.isInstanceOf[CoreCNF.Skolemization]) == Seq(false, true))
     val recorded = moves(result)
     assert(recorded.size == 1)
     val occurrence = checkOccurrence(recorded.head)
@@ -110,7 +120,7 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     implicit val sig: Signature = getFreshSignature
     val parent = input("(?[X]:p(X)) | (![Y]:q(Y))")
     val result = FullCNF(freshVarGen(parent), parent)
-    assert(result.steps.map(_.skolem.nonEmpty) == Seq(true, false))
+    assert(result.steps.map(_.isInstanceOf[CoreCNF.Skolemization]) == Seq(true, false))
     val recorded = moves(result)
     assert(recorded.size == 1)
     val occurrence = checkOccurrence(recorded.head)
@@ -123,7 +133,7 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     implicit val sig: Signature = getFreshSignature
     val parent = input("(~(?[X]:(![Y]:r(X,Y)))) | s")
     val result = FullCNF(freshVarGen(parent), parent)
-    assert(result.steps.map(_.skolem.nonEmpty) == Seq(false, true))
+    assert(result.steps.map(_.isInstanceOf[CoreCNF.Skolemization]) == Seq(false, true))
     val recorded = moves(result)
     assert(recorded.size == 1 && recorded.head.polarity == QuantExists)
     val occurrence = checkOccurrence(recorded.head)
@@ -132,18 +142,22 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     assert(occurrence.after == result.steps.head.after)
   }
 
-  test("Missing optional local evidence retains the previous metadata-consuming behavior", Checked) {
-    implicit val sig: Signature = getFreshSignature
-    val parent = input("![X]:p(X)")
-    val local = CoreCNF.apply0(Vector.empty, Vector.empty, freshVarGen(parent), None, parent.lits.head)
-      .asInstanceOf[CoreCNF.MovedQuant]
-    val complete = CoreCNF.cnfFragment2Clause(parent, local)
-    for (fragment <- Seq(local.copy(after = None), local.copy(addInfo = None), local.copy(after = None, addInfo = None))) {
-      val result = CoreCNF.cnfFragment2Clause(parent, fragment)
-      assert(result.clauses == complete.clauses)
-      assert(result.steps.map(_.after) == complete.steps.map(_.after))
-      assert(moves(result).size == fragment.addInfo.size)
-      assert(moves(result).forall(_.occurrence.isEmpty))
+  test("Recorded quantifier events expose their conjunctions to projection", Checked) {
+    for (formula <- Seq("![X]:(p(X) & q(X))", "~(?[X]:(p(X) | q(X)))")) {
+      implicit val sig: Signature = getFreshSignature
+      val parent = input(formula)
+      val result = FullCNF(freshVarGen(parent), parent)
+      val recorded = moves(result)
+      assert(recorded.size == 1)
+      val occurrence = checkOccurrence(recorded.head)
+      assert(occurrence.position.cl == parent && occurrence.position.pos ==
+        (if (recorded.head.polarity == QuantUniv) Position.root else Position.root.argPos(1)))
+      val projections = result.steps.collect { case p: CoreCNF.Projection => p }
+      assert(result.steps.size == 3 && result.steps.head.isInstanceOf[CoreCNF.CnfSegment])
+      assert(projections.map(_.selection) == Seq(AddInfoCnfConj(0, 2), AddInfoCnfConj(1, 2)))
+      assert(projections.forall(_.parent == 1))
+      assert(result.clauses == projections.map(_.after))
+      assert(result.clauses.forall(_.implicitlyBound == Seq(recorded.head.corrChildVar)))
     }
   }
 
@@ -163,19 +177,29 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
         assert(recorded.size == 2)
         val first = checkOccurrence(recorded.head)
         val second = checkOccurrence(recorded(1))
-        assert(first.position.cl == parent)
-        assert(first.position.pos == Position.root.argPos(1))
-        assert(second.position.pos == Position.root.argPos(2))
-        assert(second.position.cl == first.after)
-        assert(result.steps.size == 1 && result.steps.head.skolem.isEmpty)
-        assert(second.after == result.steps.head.after)
         assert(recorded.map(_.corrChildVar._1) == Seq(1, 2))
-        val left = at(second.after.lits.head.left, Position.root.argPos(1))
-        val right = at(second.after.lits.head.left, Position.root.argPos(2))
-        assert(left.fv == Set(recorded.head.corrChildVar))
-        assert(right.fv == Set(recorded(1).corrChildVar))
-        val expected = if (connective == "conjunction") Seq(Clause(Literal(left, true)), Clause(Literal(right, true)))
-                       else Seq(Clause(Seq(Literal(left, true), Literal(right, true))))
+        val expected = if (connective == "conjunction") {
+          val segments = result.steps.collect { case s: CoreCNF.CnfSegment if s.addInfo.addInfoQuants.nonEmpty => s }
+          assert(segments.size == 2 && result.steps.count(_.isInstanceOf[CoreCNF.Projection]) == 2)
+          for ((occurrence, segment) <- Seq(first, second).zip(segments)) {
+            assert(occurrence.position.pos == Position.root)
+            assert(occurrence.position.cl == result.steps(segment.parent - 1).after)
+            assert(occurrence.after == segment.after)
+          }
+          Seq(first.after, second.after)
+        } else {
+          assert(first.position.cl == parent)
+          assert(first.position.pos == Position.root.argPos(1))
+          assert(second.position.pos == Position.root.argPos(2))
+          assert(second.position.cl == first.after)
+          assert(result.steps.size == 1 && result.steps.head.isInstanceOf[CoreCNF.CnfSegment])
+          assert(second.after == result.steps.head.after)
+          val left = at(second.after.lits.head.left, Position.root.argPos(1))
+          val right = at(second.after.lits.head.left, Position.root.argPos(2))
+          assert(left.fv == Set(recorded.head.corrChildVar))
+          assert(right.fv == Set(recorded(1).corrChildVar))
+          Seq(Clause(Seq(Literal(left, true), Literal(right, true))))
+        }
         assert(result.clauses == expected)
       }
     }
@@ -260,7 +284,7 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
       assert(result.clauses.size == 1 && result.clauses.head.lits.size == 3)
       assert(result.clauses.head.implicitlyBound.map(_._1).toSet == Set(7, 8, 9))
       assert(result.clauses.head.lits.contains(negative))
-      assert(result.steps.size == 1 && result.steps.head.skolem.isEmpty)
+      assert(result.steps.size == 1 && result.steps.head.isInstanceOf[CoreCNF.CnfSegment])
     }
   }
 
@@ -268,11 +292,11 @@ class CnfGeneralizationMetadataTest extends LeoTestSuite {
     implicit val sig: Signature = getFreshSignature
     val parent = input("((![X]:p(X)) & a) | (((![Y]:q(Y)) & b) | ((![Z]:r(Z)) & c))")
     val result = cnf(parent, renaming = true)
-    assert(result.steps.exists(_.addInfo.renameHappend))
+    assert(result.steps.exists { case s: CoreCNF.CnfSegment => s.addInfo.renameHappend; case _ => false })
     val recorded = moves(result)
     assert(recorded.nonEmpty)
     recorded.foreach(checkOccurrence)
-    assert(result.steps.filter(_.skolem.nonEmpty).forall(step =>
+    assert(result.steps.collect { case s: CoreCNF.Skolemization => s }.forall(step =>
       !step.addInfo.addInfoQuants.exists(_.isInstanceOf[MoveQuantStep])))
   }
 }

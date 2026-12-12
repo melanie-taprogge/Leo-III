@@ -160,35 +160,31 @@ package inferenceControl {
         Out.trace(s"CNF result:\n\t${cl.pretty(state.signature)}")
         Set(cl)
       } else {
-        val lastStep = cnfresult0.steps.foldLeft(cl)((lastCl, step) => annotateCnfSteps(step, state.signature, lastCl, cnfMode))
-
-        if (CnfConj.canApply(cnfresult0.clauses)) {
-          // conjunction of all derived clauses
-          val (conjCl, cnfresult) = CnfConj(cnfresult0.clauses)
-          val conjResult =
-            if (conjCl == lastStep.cl) lastStep
-            else AnnotatedClause(conjCl, InferredFrom(cnfMode, lastStep), deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified, cl.properties))
-          // individual clauses of the conjunction
-          val result = cnfresult.map { c =>
-            val furtherInfo = FurtherInfo(cnfConjInfo = Some(c._2))
-            AnnotatedClause(c._1, InferredFrom(CnfConj, conjResult), conjResult.properties, furtherInfo) }
-          Out.trace(s"CNF result:\n\t${result.map(_.pretty(state.signature)).mkString("\n\t")}")
-          result
-        } else {
-          val lastRes =
-            if (cnfresult0.clauses.head == lastStep.cl) lastStep
-            else AnnotatedClause(cnfresult0.clauses.head, InferredFrom(cnfMode, lastStep), deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified, cl.properties))
-          Out.trace(s"CNF result:\n\t${lastRes.pretty(state.signature)}")
-          Set(lastRes)
+        val nodes = scala.collection.mutable.ArrayBuffer(cl)
+        // annotate each explicit step with the correct parent
+        cnfresult0.steps.foreach { step =>
+          nodes += annotateCnfSteps(step, state.signature, nodes(step.parent), cnfMode)
         }
+        // return only the final clauses 
+        val result = cnfresult0.clauses.zip(cnfresult0.clauseParents).map { case (clause, parent) =>
+          val node = nodes(parent)
+          if (node.cl == clause) node
+          else AnnotatedClause(clause, InferredFrom(cnfMode, node), node.properties)
+        }.distinctBy(_.cl).toSet
+        Out.trace(s"CNF result:\n\t${result.map(_.pretty(state.signature)).mkString("\n\t")}")
+        result
       }
     }
 
     def annotateCnfSteps(step: CoreCNF.CnfStep, sig: Signature, last: AnnotatedClause, cnfKind: CalculusRule): AnnotatedClause = {
 
       val properties: ClauseAnnotation.ClauseProp = deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified, last.properties)
-      step.skolem match {
-        case Some((data, pos)) =>
+      step match {
+        case CoreCNF.Projection(after, _, selection) =>
+          AnnotatedClause(after, InferredFrom(CnfConj, last), properties,
+            FurtherInfo(cnfConjInfo = Some(selection)))
+
+        case CoreCNF.Skolemization(after, _, data, pos, addInfo) =>
 
           val skInfo = ToTHF.skolem(data, pos)(sig)
 
@@ -208,10 +204,10 @@ package inferenceControl {
             case CoreCNF.TypeSkolemData(_, _) =>
               InferredFrom(CnfSkolem, Seq((last, null)), Some(skInfo))
           }
-          AnnotatedClause(step.after, annotaion, properties, FurtherInfo(cnfInfo = step.addInfo))
+          AnnotatedClause(after, annotaion, properties, FurtherInfo(cnfInfo = addInfo))
 
-        case None =>
-          AnnotatedClause(step.after, InferredFrom(cnfKind, last), properties, FurtherInfo(cnfInfo = step.addInfo))
+        case CoreCNF.CnfSegment(after, _, addInfo) =>
+          AnnotatedClause(after, InferredFrom(cnfKind, last), properties, FurtherInfo(cnfInfo = addInfo))
       }
     }
 

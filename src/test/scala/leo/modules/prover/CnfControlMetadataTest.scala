@@ -48,11 +48,11 @@ class CnfControlMetadataTest extends LeoTestSuite {
       val nodes = result.steps.map { step =>
         val node = CNFControl.annotateCnfSteps(step, sig, last, kind)
         assert(node.cl == step.after)
-        assert(node.furtherInfo.cnfInfo == step.addInfo)
         assert(node.annotation.parents.head == last)
         assert(node.properties == ClauseAnnotation.PropSOS)
-        step.skolem match {
-          case Some((_, position)) =>
+        step match {
+          case CoreCNF.Skolemization(_, _, _, position, addInfo) =>
+            assert(node.furtherInfo.cnfInfo == addInfo)
             assert(node.annotation.fromRule == CnfSkolem)
             assert(node.annotation.parents.size == 2)
             val definition = node.annotation.parents(1)
@@ -60,8 +60,12 @@ class CnfControlMetadataTest extends LeoTestSuite {
             val recorded = node.furtherInfo.cnfInfo.addInfoQuants.collect { case q: SkolemStep => q }
             assert(recorded.size == 1 && recorded.head.position.contains(position))
             assert(position.cl == last.cl)
-          case None =>
+          case CoreCNF.CnfSegment(_, _, addInfo) =>
+            assert(node.furtherInfo.cnfInfo == addInfo)
             assert(node.annotation.fromRule == kind && node.annotation.parents == Seq(last))
+          case CoreCNF.Projection(_, _, selection) =>
+            assert(node.annotation.fromRule == CnfConj && node.annotation.parents == Seq(last))
+            assert(node.furtherInfo.cnfConjInfo.contains(selection))
         }
         last = node
         node
@@ -71,7 +75,7 @@ class CnfControlMetadataTest extends LeoTestSuite {
       assert(nodes.flatMap(moves).forall(_.occurrence.isDefined))
     }
 
-    test(s"$producer: conjunction selections retain the shared ancestor records without copying them", Checked) {
+    test(s"$producer: conjunction selections isolate the generalization records of each branch", Checked) {
       implicit val sig: Signature = getFreshSignature
       implicit val localState: State[AnnotatedClause] = state(renaming)
       val parent = input("(![X]:p(X)) & (![Y]:q(Y))")
@@ -79,17 +83,19 @@ class CnfControlMetadataTest extends LeoTestSuite {
       val root = AnnotatedClause(parent, ClauseAnnotation.NoAnnotation)
       val leaves = Control.cnf(root)
       assert(leaves.size == 2 && leaves.map(_.cl) == expected.clauses.toSet)
-      assert(leaves.forall(_.annotation.fromRule == CnfConj))
-      assert(leaves.forall(moves(_).isEmpty))
+      assert(leaves.forall(moves(_).size == 1))
       val nodes = ancestry(leaves)
-      val carriers = nodes.filter(moves(_).nonEmpty)
-      assert(carriers.size == 1)
-      assert(carriers.head.furtherInfo.cnfInfo == expected.steps.head.addInfo)
-      assert(leaves.forall(_.annotation.parents == Seq(carriers.head)))
+      val selections = nodes.filter(_.annotation.fromRule == CnfConj)
+      assert(selections.size == 2 && selections.forall(_.annotation.parents == Seq(root)))
+      for (leaf <- leaves) {
+        assert(selections.contains(leaf.annotation.parents.head))
+        assert(moves(leaf).head.occurrence.get.position.pos == Position.root)
+        assert(ancestry(Seq(leaf)).flatMap(moves).size == 1)
+      }
       val recorded = nodes.flatMap(moves)
-      assert(recorded.map(_.corrChildVar._1) == Seq(1, 2))
+      assert(recorded.map(_.corrChildVar._1).sorted == Seq(1, 2))
       assert(recorded.forall(_.occurrence.isDefined))
-      assert(nodes.size == 4, "Expected only the root, one CNF node, and two selections")
+      assert(nodes.size == 5, "Expected the root, two selections, and two independent CNF nodes")
     }
 
     test(s"$producer: public CNF retains records and definition parents through an interleaved derivation", Checked) {
@@ -130,7 +136,7 @@ class CnfControlMetadataTest extends LeoTestSuite {
       val nodes = ancestry(leaves)
       val carriers = nodes.filter(moves(_).nonEmpty)
       assert(carriers.size == 1)
-      assert(carriers.head.furtherInfo.cnfInfo == expected.steps.head.addInfo)
+      assert(carriers.head.furtherInfo.cnfInfo == expected.steps.head.asInstanceOf[CoreCNF.CnfSegment].addInfo)
       assert(leaves.head.annotation.parents == Seq(carriers.head))
       assert(nodes.flatMap(moves).map(_.corrChildVar._1) == Seq(1, 2))
       assert(nodes.size == 3, "Expected the original clause, CNF node, and final clause wrapper")

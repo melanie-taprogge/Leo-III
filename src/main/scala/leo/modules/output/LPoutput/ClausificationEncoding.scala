@@ -1403,8 +1403,7 @@ object ClausificationEncoding {
       }
       index += 1
     }
-    if (LogicConst.And.unapply(remaining).nonEmpty)
-      return Left(s"CNF conjunction step ${step.id}: parent has more conjuncts than recorded")
+    // Early projection may select a final conjunct which is itself a conjunction.
     if (info.idxInConj == index) selected = Some(remaining)
     if (!selected.contains(encChild.term))
       return Left(s"CNF conjunction step ${step.id}: selected conjunct does not match the child clause")
