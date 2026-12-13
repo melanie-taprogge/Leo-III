@@ -187,63 +187,26 @@ object FlexFlexUni extends CalculusRule {
   final def canApply(cl: Clause): Boolean = Clause.effectivelyEmpty(cl)
 
   final def apply(cl: Clause): (Clause, Subst) = {
-
-    import leo.datastructures.Term.{:::>,TypeLambda}
-
-    // Returns the first top-level flex-headed term under leading abstractions,
-    // or None if the side is not flex-headed
-    def flexHeadInfo(t: Term): Option[(Int, Seq[Term], Type)] = {
-      @annotation.tailrec
-      def go(term: Term, depth: Int): Option[(Int, Seq[Term], Type)] = term match {
-        case TermApp(Bound(_, scope), args) =>
-          if (scope > depth) Some((scope - depth, args, term.ty)) else None
-        case _ :::> body =>
-          go(body, depth + 1)
-        case TypeLambda(body) =>
-          go(body, depth)
-        case _ =>
-          None
-      }
-      go(t.etaExpand, 0)
-    }
-
+    assert(canApply(cl), "Expected an effectively empty clause")
     val variableGenerator = calculus.freshVarGen(cl)
+    val freshResults = scala.collection.mutable.Map.empty[Type, Term]
     var substMap: Map[Int, Term] = Map.empty
-    val lits = cl.lits.iterator
-    while (lits.hasNext) {
-      val lit = lits.next()
-      val (left,right) = (lit.left, lit.right)
-      val flexHeadLeft = flexHeadInfo(left)
-      val flexHeadRight = flexHeadInfo(right)
-      Out.lp_debug_info(s"flexhead left = $flexHeadLeft\nflexhead right = $flexHeadRight")
-
-      (flexHeadLeft,flexHeadRight) match {
-        case (Some((idxLeft, argsLeft, tyLeft)), Some((idxRight, argsRight, tyRight))) =>
-          // this is idxLeft_tyleft(argsleft) =? idxRight_tyright(argsRight)
-          // we want substitutions: idxLeft -> lambda (argsleft.size). freshVar,
-          //                        idxRight -> lambda (argsRight.size). freshVar
-
-          assert(tyLeft == tyRight)
-
-          val freshVar = variableGenerator.apply(tyLeft) // the result to project everything on.
-          Out.lp_debug_info(s"size of args: ${argsLeft.size} and ${argsRight.size}")
-          Out.lp_debug_info(s"args: ${argsLeft.map(_.pretty)} and ${argsRight.map(_.pretty)}")
-          if (!substMap.contains(idxLeft)) {
-            val leftBindingTarget: Term = Term.mkTermAbs(argsLeft.map(_.ty), freshVar.lift(argsLeft.size))
-            substMap = substMap + (idxLeft -> leftBindingTarget)
+    cl.lits.foreach { lit =>
+      (lit.left.etaContract, lit.right.etaContract) match {
+        case (TermApp(Bound(leftTy, idxLeft), _), TermApp(Bound(rightTy, idxRight), _)) =>
+          Seq((idxLeft, leftTy), (idxRight, rightTy)).foreach { case (index, headTy) =>
+            if (!substMap.contains(index)) {
+              // Fully constant functions also agree at partially applied occurrences.
+              val (argumentTypes, resultType) = headTy.splitFunParamTypes
+              val result = freshResults.getOrElseUpdate(resultType, variableGenerator(resultType))
+              substMap += index -> Term.mkTermAbs(argumentTypes, result.lift(argumentTypes.size))
+            }
           }
-          if (!substMap.contains(idxRight)) {
-            val rightBindingTarget: Term = Term.mkTermAbs(argsRight.map(_.ty), freshVar.lift(argsRight.size))
-            substMap = substMap + (idxRight -> rightBindingTarget)
-          }
-        case _ =>  // Nothing to do, cannot be applied
+        case _ => throw new IllegalArgumentException("Expected eta-contractible flex-headed applications")
       }
     }
-    Out.lp_debug_info(s"subst map: $substMap")
     val subst = Subst.fromMap(substMap)
-    val resultClause = cl.substitute(subst)
-    Out.lp_debug_info(s"did anything change?: ${resultClause != cl}\nclause before: ${cl.pretty}\nclause after: ${resultClause.pretty}")
-    (resultClause, subst)
+    (cl.substitute(subst), subst)
   }
 }
 
