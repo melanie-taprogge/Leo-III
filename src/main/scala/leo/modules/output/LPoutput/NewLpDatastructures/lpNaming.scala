@@ -32,6 +32,7 @@ object lpEncSig {
   val forAllStr = "∀"
   val exStr = "∃"
   val choiceStr = "ε"
+  val typeChoiceStr = "εₚ"
 
   // ** Symbols encoded by new constants
   val tptpIntStr = "tptp_int"
@@ -54,7 +55,7 @@ object lpEncSig {
     tptpUnaryMinusStr, tptpSumStr, tptpDifferenceStr, tptpProductStr, tptpQuotientStr
   )
 
-  val allAscii: Seq[String] = Seq(oTyStr, eqStr) ++ tptpArithmeticAscii
+  val allAscii: Seq[String] = Seq(oTyStr, eqStr, typeChoiceStr) ++ tptpArithmeticAscii
 }
 
 

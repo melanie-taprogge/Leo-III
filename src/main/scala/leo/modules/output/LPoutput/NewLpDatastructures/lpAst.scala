@@ -256,6 +256,7 @@ object LogicConst {
   val cEq:LpTerm.Const[Level.Obj]  = LpTerm.Const[Level.Obj](eqN)
   val cAll:LpTerm.Const[Level.Obj] = LpTerm.Const[Level.Obj](allN)
   val cTypeForall: LpTerm.Const[Level.Obj] = LpTerm.Const[Level.Obj](SymRef.LP(QName.local("∀ₚ")))
+  val cTypeChoice: LpTerm.Const[Level.Meta] = LpTerm.Const[Level.Meta](SymRef.LP(QName.local(lpEncSig.typeChoiceStr)))
   val cEx:LpTerm.Const[Level.Obj]  = LpTerm.Const[Level.Obj](exN)
   val cCh:LpTerm.Const[Level.Obj]  = LpTerm.Const[Level.Obj](chN)
 
