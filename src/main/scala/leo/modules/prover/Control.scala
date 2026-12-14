@@ -2038,7 +2038,7 @@ package inferenceControl {
             if (liftedUnified.isEmpty) {
               val (tySubst, res) = Simp.uniLitSimp(liftedClUniLits)(sig)
               if (res != liftedClUniLits) {
-                val newCl = AnnotatedClause(Clause(res ++ liftedClOtherLits.map(_.substituteOrdered(Subst.id, tySubst)._1)), InferredFrom(Simp, cl), cl.properties)
+                val newCl = AnnotatedClause(Clause(res ++ liftedClOtherLits.map(_.substituteOrdered(Subst.id, tySubst)._1)), InferredFrom(Simp, liftedCl), cl.properties)
                 val simpNewCl = Control.simp(newCl)
                 result = result + simpNewCl
               }
