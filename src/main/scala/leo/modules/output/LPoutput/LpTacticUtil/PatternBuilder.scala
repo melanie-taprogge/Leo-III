@@ -27,7 +27,7 @@ object PatternBuilder {
   private final case class PositionPatternContext(plugTerm: LpTerm[Level.Obj] => LpTerm[Level.Obj],
                                                   subterm: Term)
 
-  private val RewriteUnderTypeBinderReason = "Rewriting under type binders not possible"
+  private[LPoutput] val RewriteUnderTypeBinderReason = "Rewriting under type binders not possible"
   private val DefaultPatternHole = Const[Level.Obj](SymRef.LP(QName.local("x")))
 
   /**

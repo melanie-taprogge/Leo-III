@@ -286,7 +286,7 @@ object AccessoryRules {
           case (lpOlUnaryConnectiveTerm(`lpNot`, `lpOlTop`), `lpOlBot`) =>
             allSteps = allSteps :+ lpRewrite(rewritePattern, lpFunctionApp(lpSimp_negTop.name, Seq()))
             true
-          case _ => throw new Exception(s"Unable to transform ${lit0.pretty} to ${lit1.pretty}")
+          case _ => return (Seq.empty, false)
         }
         // ... or one is a double negation of the other todo
       }

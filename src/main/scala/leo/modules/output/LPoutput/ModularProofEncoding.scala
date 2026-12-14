@@ -460,7 +460,7 @@ object ModularProofEncoding {
   ////////// Extended Calculus
   ////////////////////////////////////////////////////////////////
 
-  def inferImplicitTransformationsSimp(parentLits: Seq[Literal], ChildLits: Seq[Literal], childLen: Int, bVarMap: Map[Int, String], ignoreIndices: Seq[Int], sig: Signature): (Seq[Literal], Seq[Int], Seq[lpProofScriptStep]) = {
+  def inferImplicitTransformationsSimp(parentLits: Seq[Literal], ChildLits: Seq[Literal], childLen: Int, bVarMap: Map[Int, String], ignoreIndices: Seq[Int], sig: Signature): Option[(Seq[Literal], Seq[Int], Seq[lpProofScriptStep])] = {
 
     // Applies simplification to the given literals and then applies the operations carried out by Leo-III that can potentialy lead to the literal
     // being flipped or transformed in any other way. Then forms a new sequence omitting any literals that reduce to F or have already been
@@ -469,6 +469,7 @@ object ModularProofEncoding {
     var simpLits = Seq.empty[Literal]
     var doubleLiterals = Seq.empty[Int]
     var implicitRwTransf = Seq.empty[lpProofScriptStep]
+    var canTransform = true
 
     // Helper function that updates doubleLiterals and simpLits if the literal is not false.
     def addLiteral(lit: Literal): Unit = {
@@ -502,14 +503,14 @@ object ModularProofEncoding {
         Out.lp_debug_info(s"needs Transformation for simplification: from ${encOrigLit.term.pretty} to ${encDesiredLit.term.pretty}")
         val impPattern: lpOlTerm => lpOlTerm = x => lpOlUntypedBinaryConnectiveTerm(lpImp, lpOlWildcard, x)
         val (transformSteps, canEncode) = transformLiteral(encDesiredLit.term, encOrigLit.term, simpLits.length, parentLits.length, Some(impPattern))
-        if (!canEncode) throw new Exception(s"LP-Encoding SIMP: could not transform ${encOrigLit.term.pretty} to ${encDesiredLit.term.pretty}")
-        implicitRwTransf = implicitRwTransf ++ transformSteps
+        if (canEncode) implicitRwTransf = implicitRwTransf ++ transformSteps
+        else canTransform = false
       }
     }
 
     // Process each literal from the parent.
     val litIndex = parentLits.zipWithIndex
-    litIndex.foreach {pair =>
+    litIndex.iterator.takeWhile(_ => canTransform).foreach {pair =>
       val (parentLit, litIdx) = pair
       if (ignoreIndices.contains(litIdx)){
         addIgnoredLiteral(parentLit)
@@ -547,7 +548,7 @@ object ModularProofEncoding {
         }
       }
     }
-
+    if (!canTransform) return None
     assert(simpLits.length == childLen, s"LP-Encoding: Lengths of derived and given simplifications differ. Derived clause: ${simpLits.length} literals, given Clause: ${childLen} literals. Derived lits: ")
     // If no literals were added, default to false.
     if (simpLits.isEmpty) {
@@ -556,7 +557,7 @@ object ModularProofEncoding {
     if (doubleLiterals.isEmpty)
       doubleLiterals = Seq(0)
 
-    (simpLits, doubleLiterals, implicitRwTransf)
+    Some((simpLits, doubleLiterals, implicitRwTransf))
   }
 
   def lpImpHaveStepConstructor(stepName: String, quantifiedVars: Seq[lpTypedVar], termBefore: lpOlTerm, termAfter: lpOlTerm, proofScriptSteps: Seq[lpProofScriptStep]): lpHave = {
@@ -585,7 +586,7 @@ object ModularProofEncoding {
 
   /** Carry out the construction of a proof script for applications of (SIMP)*/
   def encSimpProofScript(parent: Clause, child: Clause, parentNameLpEnc: lpTerm, ignoreIndices: Seq[Int],
-                         sig: Signature): Seq[lpProofScriptStep] = {
+                         sig: Signature): (Seq[lpProofScriptStep], Option[String]) = {
     // Keep the declaration's names for child variables and assign the remaining names to parent-only variables.
     val childTermScopes = child.implicitlyBound.map(_._1).toSet
     val parentOnlyTerms = parent.implicitlyBound.filterNot { case (scope, _) => childTermScopes(scope) }
@@ -607,7 +608,10 @@ object ModularProofEncoding {
 
     // Identify any implicit transformations that may need to be encoded.
     val (simpLits, doubleLiterals, implicitRwTransf) =
-      inferImplicitTransformationsSimp(parent.lits, child.lits, child.lits.length, bVarMap, ignoreIndices, sig)
+      inferImplicitTransformationsSimp(parent.lits, child.lits, child.lits.length, bVarMap, ignoreIndices, sig) match {
+        case Some(result) => result
+        case None => return (Seq.empty, Some("Simp: unsupported implicit literal transformation"))
+      }
     val encSimpLits = simpLits.map(simpLit => lpLiteral(simpLit, bVarMap, sig).term)
     Out.lp_debug_info(s"simplified literals: ${encSimpLits.map(_.pretty)}")
 
@@ -650,7 +654,7 @@ object ModularProofEncoding {
     //// 4. Refine with the parent applied to SimpApp
 
     val refineStep = lpRefine(maybePermStepName)
-    assumeStep ++ missingTypeDefinitions ++ Seq(haveSimpAppStep, refineStep)
+    (assumeStep ++ missingTypeDefinitions ++ Seq(haveSimpAppStep, refineStep), None)
   }
 
   def newSimpEncoding(child: Clause, parent: Clause, parentNameLpEnc: lpTerm, sig: Signature, simpUsedLambdaDistinctness: Boolean, ignoreIndices: Seq[Int] = Seq()):(Seq[lpProofScriptStep], Option[String])={
@@ -680,9 +684,7 @@ object ModularProofEncoding {
 
     assert((ignoreIndices.isEmpty || ignoreIndices.max <= parent.lits.length),"Error in Lambdapi encoding: Indices to ignore in Simplification out of bounds")
 
-    val allSteps0 = encSimpProofScript(parent, child, parentNameLpEnc, ignoreIndices, sig)
-
-    (allSteps0, None)
+    encSimpProofScript(parent, child, parentNameLpEnc, ignoreIndices, sig)
   }
 
   def encLiftEq(cl: ClauseProxy, parents: Seq[ClauseProxy], addInfo: Seq[Seq[Int]], parentNameLpEnc: Seq[lpTerm], sig: Signature):(lpProofScript,Option[String]) = {
@@ -692,13 +694,6 @@ object ModularProofEncoding {
     // ((x ≠ y) = T)^tt to (x = y)^ff
     // ((x ≠ y) = T)^ff to (x = y)^tt
 
-    // the complete proof script consists of 3 steps:
-    // 1. Assume free variables
-    // 2. For each of the literals in the original caluse:
-    //    a) in case of negative equality lift, a rewrite tactic has to be applied
-    //    b) for the new equality literlas, the order within the equality may have changed, if so: apply rewrite tactic
-    // 3. If the order of literals has changed, apply meta theorem and refine with instantiated meta-theorem
-    //    Else refine with the last step
 
     assert(parents.length == 1, "trying to encode lift equaltiy step with more than one parent")
 
@@ -707,15 +702,13 @@ object ModularProofEncoding {
     if (addInfo.isEmpty) {
       Out.lp_debug_info(s"no additional inforamtion provided, can not encode") //todo: would be better to infer atuomtically anyays
       (lpProofScript(Seq.empty), Some("missing the additional information for the encoding"))
+    } else if (addInfo(1).nonEmpty) {
+      (lpProofScript(Seq.empty), Some("LiftEq: lifting inequality literals is not supported"))
     } else {
-
-
-      val litsPosLift = addInfo(0)
-      val litsNegLift = addInfo(1)
+      val edIndices = addInfo(0)
       val litsOld = addInfo(2)
-      val edIndices = litsPosLift ++ litsNegLift
-      val indices = (edIndices ++ litsOld).sorted
-      val permutation = litsPosLift ++ litsNegLift ++ litsOld
+      val permutation = edIndices ++ litsOld
+      val indices = permutation.sorted
 
       Out.lp_debug_info(s"edited literals at indices ${edIndices.mkString(", ")}, unchanged literals: ${litsOld.mkString(", ")}")
 
@@ -744,30 +737,8 @@ object ModularProofEncoding {
           val encLhs = term2LP(lhs, bVars, sig)._1
           val encType = type2LP(lhs.ty, sig)
           val litPol = lit.polarity
-          val rwPattern = generateClausePatternTerm(Seq(permutation.indexOf(indx)), indices.length, None, lpOlUntypedVar(lpOlConstantTerm("x")), litPol)
-          if (rwPattern.isDefined) Out.lp_debug_info(s"generated pattern for rewrite operation: ${rwPattern.get.pretty}")
-          var finalLit: lpOlTerm = lpOlNothing
-          if (litsPosLift.contains(indx)) {
-            if (!litPol) {
-              finalLit = lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs))
-            } else {
-              finalLit = lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs)
-            }
-          } else if (litsNegLift.contains(indx)) {
-            //    2 a) in case of negative equality lift, a rewrite tactic has to be applied
-            throw new Exception("encoding of inequality lift is unfinished")
-            /*
-          if (!litPol) {
-            print("\nlit is negative")
-            allSteps = allSteps :+ lpRewrite(rwPattern, lpInferenceRuleEncoding.liftEq().instanciate(encType, encLhs, encRhs))
-            usedRules = usedRules + liftEq()
-            print(f"\nadd rule:\n${liftEq().pretty}")
-            finalLit = lpOlTypedBinaryConnectiveTerm(lpInEq, encType, encLhs, encRhs)
-          } else {
-            finalLit = lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs)
-          }
-           */
-          }
+          val equality = lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs)
+          val finalLit: lpOlTerm = if (litPol) equality else lpOlUnaryConnectiveTerm(lpNot, equality)
           Out.lp_debug_info(s"constructed Literal ${finalLit.pretty}")
           val lit_cl = cl.cl.lits(permutation.indexOf(indx))
           val encCorrespondingLit = term2LP(asTerm(lit_cl),bVars,sig)._1

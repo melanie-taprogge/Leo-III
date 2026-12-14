@@ -30,8 +30,10 @@ object DefExpSimpEncoding {
       keys
     }
 
-    val reducedTerm = child.furtherInfo.addInfoDefExp.getOrElse(
-      throw new Exception("LP-Encoding: Trying to encode DefExSimp but reduced Term derived by Leo-III is not defined"))
+    val reducedTerm = child.furtherInfo.addInfoDefExp match {
+      case Some(term) => term
+      case None => return NotEncodable("DefExpand: missing expanded literal in the proof metadata")
+    }
     val typeVars = TypeVariableContext.forClause(child.cl)
     val variableMap = ClauseEncoding.clauseVars2LP(child.cl.implicitlyBound)._2
     val encChild = ClauseEncoding.clause2LP(child.cl, variableMap, typeVars = typeVars)

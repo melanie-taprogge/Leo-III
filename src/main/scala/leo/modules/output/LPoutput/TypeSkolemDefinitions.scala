@@ -15,7 +15,7 @@ object TypeSkolemDefinitions {
   final case class Prepared(definition: Stmt.Definition, dependencies: Set[Signature.Key])
 
   def prepare(proof: Proof, sig: LpSig): Either[String, Map[Signature.Key, Prepared]] = {
-    val definitions = mutable.Map.empty[Signature.Key, Prepared]
+    val definitions = mutable.Map.empty[Signature.Key, Option[Prepared]]
     val steps = proof.iterator.filter(_.annotation.fromRule == CnfSkolem)
     while (steps.hasNext) {
       val step = steps.next()
@@ -39,11 +39,11 @@ object TypeSkolemDefinitions {
         case _ => () // Term-Skolem definitions already have their own preparation path.
       }
     }
-    Right(definitions.toMap)
+    Right(definitions.iterator.collect { case (key, Some(prepared)) => key -> prepared }.toMap)
   }
 
   private def prepareDefinition(info: TypeSkolemStep, sig: LpSig):
-      Either[String, (Signature.Key, Prepared)] = {
+      Either[String, (Signature.Key, Option[Prepared])] = {
     val (key, arguments) = info.skolem match {
       case Type.BaseType(key) => (key, Seq.empty[Type])
       case Type.ComposedType(key, arguments) => (key, arguments)
@@ -59,6 +59,7 @@ object TypeSkolemDefinitions {
 
     val selected = PatternBuilder.prepareClausePositionPattern(info.position) match {
       case Right(context) => context.selectedTerm
+      case Left(PatternBuilder.RewriteUnderTypeBinderReason) => return Right(key -> None)
       case Left(reason) => return Left(reason)
     }
     val predicate = selected match {
@@ -67,8 +68,9 @@ object TypeSkolemDefinitions {
     }
     if (!selected.tyFV.subsetOf(info.tyFVs.toSet))
       return Left("predicate has free types absent from the recorded dependencies")
-    if (selected.fv.nonEmpty)
-      return Left("type choice depending on free term variables is unsupported")
+    // Keep an ordinary declaration when choice cannot be defined. Replay
+    // rejects the same unsupported dependencies and positions locally.
+    if (selected.fv.nonEmpty) return Right(key -> None)
 
     val occupied = mutable.Set.empty[String] ++ sig.reserved ++
       sig.termNames.valuesIterator.map(_.local.value) ++ sig.typeNames.valuesIterator.map(_.local.value)
@@ -90,6 +92,6 @@ object TypeSkolemDefinitions {
     val choice = LpTerm.App(LogicConst.cTypeChoice, Seq(Arg.Explicit(choicePredicate)))
     val definition = Stmt.Definition(sig.typeNames(key).local,
       parameters.map(_ -> LpType.LpSet), Some(LpType.LpSet), Stmt.DefBody.LpTermBody(choice))
-    Right(key -> Prepared(definition, opened.symbols.distinct ++ opened.typeSymbols))
+    Right(key -> Some(Prepared(definition, opened.symbols.distinct ++ opened.typeSymbols)))
   }
 }

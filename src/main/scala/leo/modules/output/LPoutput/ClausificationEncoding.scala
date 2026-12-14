@@ -1295,7 +1295,9 @@ object ClausificationEncoding {
       case Not(quantifier @ TyForall(TypeLambda(_))) => quantifier
       case _ => return unsupported("recorded position must select a negated universal type quantifier")
     }
-    if (quantified.fv.nonEmpty || !quantified.tyFV.subsetOf(info.tyFVs.toSet))
+    if (quantified.fv.nonEmpty)
+      return unsupported("type choice depending on free term variables is unsupported")
+    if (!quantified.tyFV.subsetOf(info.tyFVs.toSet))
       return unsupported("predicate has dependencies absent from the type-choice definition")
     val predicate = term2LP(quantified, variableMap, typeVars = typeVars) match {
       case LpTerm.App(LogicConst.cTypeForall, Seq(Arg.Explicit(value @ LpTerm.Lam(_, _)))) => value
