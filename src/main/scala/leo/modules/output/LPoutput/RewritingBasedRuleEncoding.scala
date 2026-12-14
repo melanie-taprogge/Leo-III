@@ -52,7 +52,8 @@ object RewritingBasedRuleEncoding {
                                             origTypeSubst: Subst,
                                             residualRuleVars: Seq[(Int, Type)],
                                             binderDependentVars: Seq[(Int, Type)],
-                                            occurrence: RewriteOccurrence)
+                                            occurrence: RewriteOccurrence,
+                                            binderDepth: Int)
 
     /**
       * Encode the child, main parent, final raw result, and concrete rewrite-rule
@@ -163,7 +164,7 @@ object RewritingBasedRuleEncoding {
       val residualRuleVars = alignedRule.implicitlyBound.filterNot { case (index, _) =>
         currentVarIndices.contains(index)
       }
-      PreparedRewriteRuleUse(use.rewriteRuleParentId, use.shiftedRule, alignedRule, use.termSubst, use.origTypeSubst, residualRuleVars, use.binderDependentVars, use.occurrence
+      PreparedRewriteRuleUse(use.rewriteRuleParentId, use.shiftedRule, alignedRule, use.termSubst, use.origTypeSubst, residualRuleVars, use.binderDependentVars, use.occurrence, use.binderDepth
       )
     }
 
@@ -414,7 +415,7 @@ object RewriteSimpEncoding {
         Right(RewritePattern(hole, hole))
       }
     } else {
-      selectPointwiseRewritePattern(rewriteUse.occurrence, pointwise, sharedVarMap, typeVars)
+      selectPointwiseRewritePattern(rewriteUse.occurrence, rewriteUse.binderDepth, pointwise, sharedVarMap, typeVars)
     }
 
     // prepare the pattern context at applied position
@@ -448,11 +449,20 @@ object RewriteSimpEncoding {
 
   /** Ensure that the pointwise equality matches the exact recorded rewrite occurrence. */
   private def selectPointwiseRewritePattern(occurrence: RewriteOccurrence,
+                                            binderDepth: Int,
                                             pointwise: RewriteEquality,
                                             sharedVarMap: Map[Int, String],
                                             typeVars: TypeVariableContext): Either[String, RewritePattern] = {
-    val encodedRedex = term2LP(occurrence.redex, sharedVarMap, suppressReduction = true, typeVars = typeVars)
-    val encodedContractum = term2LP(occurrence.contractum, sharedVarMap, suppressReduction = true, typeVars = typeVars)
+    // Recorded terms use the occurrence's binder context; the pointwise rule
+    // and shared variable map use the outer clause context. Only lower terms
+    // independent of the enclosing binders; dependent instances stay quantified.
+    if (Seq(occurrence.redex, occurrence.contractum).exists(_.fv.exists(_._1 <= binderDepth))) {
+      return Left("RW: Pointwise rewrite occurrence depends on an enclosing binder")
+    }
+    val redex = occurrence.redex.lift(-binderDepth)
+    val contractum = occurrence.contractum.lift(-binderDepth)
+    val encodedRedex = term2LP(redex, sharedVarMap, suppressReduction = true, typeVars = typeVars)
+    val encodedContractum = term2LP(contractum, sharedVarMap, suppressReduction = true, typeVars = typeVars)
     val patternHole = LpTerm.Const[Level.Obj](SymRef.LP(QName.local("x")))
 
     if (pointwise.lhs == encodedRedex && pointwise.rhs == encodedContractum) {
