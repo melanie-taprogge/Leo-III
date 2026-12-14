@@ -4,7 +4,7 @@ import leo.datastructures._
 import Term._
 import leo.datastructures.Type._
 import leo.modules.HOLSignature.{!===, &, <=, <=>, <~>, ===, Choice, Epsilon, Exists, Forall, HOLUnaryConnective, Impl, LitFalse, Not, TyForall, |||, ~&, ~|||}
-import leo.modules.{SZSException, typeSymbolsInTerm, typeSymbolsInType}
+import leo.modules.SZSException
 import leo.modules.calculus.CoreCNF
 
 import scala.annotation.tailrec
@@ -293,10 +293,10 @@ object ToTHF {
       override lazy val referencedSymbols: Set[Signature.Key] = {
         val termSymbols = substitution.termSubsts.iterator.collect {
           case UniTermSubst(_, UniTermByTerm(term, _, _)) => term
-        }.flatMap(term => term.symbols.distinct ++ typeSymbolsInTerm(term))
+        }.flatMap(term => term.symbols.distinct ++ term.typeSymbols)
         val typeSymbols = substitution.typeSubsts.iterator.collect {
           case UniTypeSubst(_, UniTypeByType(ty)) => ty
-        }.flatMap(typeSymbolsInType)
+        }.flatMap(_.symbols)
         (termSymbols ++ typeSymbols).toSet
       }
     }
@@ -310,8 +310,8 @@ object ToTHF {
     */
   final def skolem(data: CoreCNF.SkolemData, binderPath: ClausePosition)(implicit sig: Signature): Output = new Output {
     override lazy val referencedSymbols: Set[Signature.Key] = data match {
-      case CoreCNF.TermSkolemData(term, _, _) => term.symbols.distinct ++ typeSymbolsInTerm(term)
-      case CoreCNF.TypeSkolemData(ty, _) => typeSymbolsInType(ty)
+      case CoreCNF.TermSkolemData(term, _, _) => term.symbols.distinct ++ term.typeSymbols
+      case CoreCNF.TypeSkolemData(ty, _) => ty.symbols
     }
 
     override def apply(): String = {

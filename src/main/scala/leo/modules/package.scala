@@ -147,10 +147,10 @@ package object modules {
         visited += sym
         active += sym
         val info = sig(sym)
-        if (info.hasType) visitAll(typeSymbolsInType(info._ty))
+        if (info.hasType) visitAll(info._ty.symbols)
         if (info.hasDefn) {
           visitAll(info._defn.symbols.distinct)
-          visitAll(typeSymbolsInTerm(info._defn))
+          visitAll(info._defn.typeSymbols)
         }
         active -= sym
         ordered += sym
@@ -264,32 +264,10 @@ package object modules {
     p.flatMap(cl => cl.cl.lits.flatMap(l => l.left.symbols.distinct ++ l.right.symbols.distinct)).toSet
   }
 
-  private[modules] def typeSymbolsInType(ty: Type): Set[Signature.Key] = ty match {
-    case Type.BaseType(key) => Set(key)
-    case Type.ComposedType(key, args) => args.iterator.flatMap(typeSymbolsInType).toSet + key
-    case Type.->(domain, codomain) => typeSymbolsInType(domain) ++ typeSymbolsInType(codomain)
-    case Type.ProductType(types) => types.iterator.flatMap(typeSymbolsInType).toSet
-    case Type.PolyType(body) => typeSymbolsInType(body)
-    case Type.BoundType(_) => Set.empty
-  }
-
-  private[modules] def typeSymbolsInTerm(term: Term): Set[Signature.Key] = term match {
-    case Term.Bound(ty, _) => typeSymbolsInType(ty)
-    case Term.:::>(ty, body) => typeSymbolsInType(ty) ++ typeSymbolsInTerm(body)
-    case Term.TypeLambda(body) => typeSymbolsInTerm(body)
-    case Term.∙(head, args) if args.nonEmpty =>
-      val argumentSymbols = args.iterator.flatMap {
-        case Left(arg) => typeSymbolsInTerm(arg)
-        case Right(ty) => typeSymbolsInType(ty)
-      }
-      typeSymbolsInTerm(head) ++ argumentSymbols
-    case _ => Set.empty
-  }
-
   final def typeSymbolsInProof(proof: Proof): Set[Signature.Key] = {
     proof.iterator.flatMap { step =>
-      val binders = step.cl.implicitlyBound.iterator.flatMap { case (_, ty) => typeSymbolsInType(ty) }
-      val literals = step.cl.lits.iterator.flatMap(lit => typeSymbolsInTerm(lit.left) ++ typeSymbolsInTerm(lit.right))
+      val binders = step.cl.implicitlyBound.iterator.flatMap { case (_, ty) => ty.symbols }
+      val literals = step.cl.lits.iterator.flatMap(lit => lit.left.typeSymbols ++ lit.right.typeSymbols)
       binders ++ literals
     }.toSet
   }
