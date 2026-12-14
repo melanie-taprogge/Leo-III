@@ -286,6 +286,15 @@ package object modules {
     p.flatMap(cl => cl.cl.lits.flatMap(l => l.left.numbers.distinct ++ l.right.numbers.distinct)).toSet
   }
 
+  /** Omit only definitions actually printed as proof formulas, not their dependencies. */
+  final def definedSymbolsInProof(proof: Proof)(implicit sig: Signature): Set[Signature.Key] =
+    proof.iterator.filter(step => step.role == Role_Definition && Clause.unit(step.cl)).flatMap { step =>
+      val literal = step.cl.lits.head
+      if (!literal.equational || !literal.polarity) None
+      else Term.Symbol.unapply(literal.left).filter(key =>
+        sig(key).hasDefn && literal.right == sig(key)._defn)
+    }.toSet
+
   final def axiomsInProof(p: Proof): Set[ClauseProxy] = {
     p.filter(_.role == Role_Axiom).toSet
   }
