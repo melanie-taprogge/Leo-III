@@ -125,10 +125,13 @@ package object modules {
   /** Required user symbols, with every dependency before its users and stable name ordering
     * between independent symbols. Cyclic dependencies are logged and rejected.
     */
-  def orderedUserSignature(symbolsInProof: Set[Signature.Key])(implicit sig: Signature): Vector[Signature.Key] =
-    collectUserSignature(symbolsInProof, rejectCycles = true)
+  def orderedUserSignature(symbolsInProof: Set[Signature.Key],
+                           extraDependencies: Map[Signature.Key, Set[Signature.Key]] = Map.empty)
+                          (implicit sig: Signature): Vector[Signature.Key] =
+    collectUserSignature(symbolsInProof, rejectCycles = true, extraDependencies)
 
-  private def collectUserSignature(symbolsInProof: Set[Signature.Key], rejectCycles: Boolean)
+  private def collectUserSignature(symbolsInProof: Set[Signature.Key], rejectCycles: Boolean,
+                                   extraDependencies: Map[Signature.Key, Set[Signature.Key]] = Map.empty)
                                   (implicit sig: Signature): Vector[Signature.Key] = {
     val userSymbols = sig.allUserConstants
     var visited = Set.empty[Signature.Key]
@@ -152,6 +155,7 @@ package object modules {
           visitAll(info._defn.symbols.distinct)
           visitAll(info._defn.typeSymbols)
         }
+        visitAll(extraDependencies.getOrElse(sym, Set.empty))
         active -= sym
         ordered += sym
       }

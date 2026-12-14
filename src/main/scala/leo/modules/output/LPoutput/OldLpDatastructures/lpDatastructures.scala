@@ -17,7 +17,8 @@ object lpDatastructures {
   val monomorphic = true
 
   final case class PrettyConfig(sigPrefix: Boolean = true, formulaPrefix: Boolean = true,
-                                renderTypeName: Option[(Signature.Key, Boolean) => String] = None)
+                                renderTypeName: Option[(Signature.Key, Boolean) => String] = None,
+                                renderTermName: Option[String => String] = None)
 
   abstract class lpStatement {
     def pretty (implicit prefix : PrettyConfig = PrettyConfig(false,false)): String
@@ -598,7 +599,7 @@ object lpDatastructures {
   )
 
   case class lpOlConstantTerm(name : String) extends lpOlTerm{
-    override def pretty (implicit prefix : PrettyConfig): String = name
+    override def pretty (implicit prefix : PrettyConfig): String = prefix.renderTermName.fold(name)(_(name))
     override def prf: liftedProp = liftedProp(lpOlConstantTerm(name))
   }
 
