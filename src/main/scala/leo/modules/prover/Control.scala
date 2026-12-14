@@ -433,7 +433,7 @@ package inferenceControl {
                                      withLiteralInfo: Seq[LiteralInfo],
                                      intoLiteralInfo: Seq[LiteralInfo])(implicit sig: Signature): AnnotatedClause = {
 
-      val (result0,preSimp,_,usedLambdaDistinctness) = OrderedParamod(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm)(using sig)
+      val (result0,preSimp,usedLambdaDistinctness) = OrderedParamod(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm)(using sig)
 
       val uniLit = result0.lits.last
       val (uniEqLeft,uniEqRight) = UnificationControl.getUniTaskFromLit(uniLit)
@@ -1939,7 +1939,7 @@ package inferenceControl {
         assert(Clause.unit(cl.cl))
         val lit = cl.cl.lits.head
         assert(!lit.equational)
-        val (newleft, _, addInforDefExp) = DefExpSimp.apply_andTrack(lit.left)(using sig)
+        val (newleft, addInforDefExp) = DefExpSimp.apply_andTrack(lit.left)(using sig)
         val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"))
         furtherInfo.addInfoDefExp = Some(Literal(addInforDefExp, lit.polarity))
         val result = AnnotatedClause(Clause(Literal(newleft, lit.polarity)), Role_Plain, InferredFrom(DefExpSimp, cl), cl.properties, furtherInfo)
@@ -2244,7 +2244,7 @@ package inferenceControl {
         cl
       } else {
         //val simpresult = Simp.shallowSimp(cl.cl)
-        val (simpresult, _, usedLambdaDistinctness) = Simp.shallowSimp_rwUnderBinder(cl.cl)
+        val (simpresult, usedLambdaDistinctness) = Simp.shallowSimpWithInfo(cl.cl)
         val result = if (simpresult != cl.cl){
           val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), simpUsedLambdaDistinctness = usedLambdaDistinctness)
           AnnotatedClause(simpresult, InferredFrom(Simp, cl), addProp(ClauseAnnotation.PropShallowSimplified, cl.properties), furtherInfo)
@@ -2368,7 +2368,7 @@ package inferenceControl {
           else deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified,cl.properties)
           AnnotatedClause(newCl, Role_Plain, InferredFrom(RewriteSimp, Seq(cl) ++ rewriteRulesUsed.toSeq), newAnnotation, information)
         }
-        val (simpResult, _, usedLambdaDistinctness) = Simp.shallowSimp_rwUnderBinder(result0.cl)(using sig)
+        val (simpResult, usedLambdaDistinctness) = Simp.shallowSimpWithInfo(result0.cl)(using sig)
         val result = if (simpResult == result0.cl) result0
         else {
           //print(s"${result0.cl.pretty}\n")

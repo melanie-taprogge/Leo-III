@@ -20,12 +20,6 @@ import scala.collection.mutable
 ////////// Normalization
 ////////////////////////////////////////////////////////////////
 
-final class RewriteState {
-  var rewriteUnderBinderHappened: Boolean = false
-  var beqondOuterQuantifiers: Boolean = false
-  var skolemTerms: Vector[QuantStep] = Vector.empty
-  var renamed: Boolean = false
-}
 object DefExpSimp extends CalculusRule {
   final val name = "defexp_and_simp_and_etaexpand"
   final val inferenceStatus = SZS_Theorem
@@ -35,11 +29,10 @@ object DefExpSimp extends CalculusRule {
     Simp.normalize(t.δ_expand_upTo(symb).betaNormalize.etaExpand)
   }
 
-  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Boolean, Term) = {
+  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Term) = {
     val symb: Set[Signature.Key] = Set(sig("?").key, sig("&").key, sig("=>").key)
     val expanded = t.δ_expand_upTo(symb).betaNormalize.etaExpand
-    val (simplified, rwUnderBinder) = Simp.normalize_rwUnderBinder(expanded)
-    (simplified, rwUnderBinder, expanded)
+    (Simp.normalize(expanded), expanded)
   }
 
   final def apply(cl: Clause)(implicit sig: Signature): Clause = {
@@ -1059,35 +1052,6 @@ object Simp extends CalculusRule {
     }
   }
 
-  final private def eqSimp_rwUnderBinder(l: Literal)(implicit sig: Signature): (Literal, Boolean) = {
-    if (!l.equational) {
-      val (simpLit, rwUnderBinder) = normalize_rwUnderBinder(l.left)
-      (Literal(simpLit, l.polarity), rwUnderBinder)
-    } else {
-      val (normLeft,rwUnderBinderLeft) = normalize_rwUnderBinder(l.left)
-      val (normRight,rwUnderBinderRight) = normalize_rwUnderBinder(l.right)
-      val rwUnderBinder = rwUnderBinderLeft || rwUnderBinderRight
-      (normLeft, normRight) match {
-        case (a, b) if a == b => (Literal(LitTrue(), l.polarity),rwUnderBinder)
-        case _ => (Literal.mkLit(normLeft, normRight, l.polarity, l.oriented), rwUnderBinder)
-      }
-    }
-  }
-
-  final private def eqSimp_andTrack(l: Literal)(implicit sig: Signature): (Literal, Seq[(Seq[Int], Int)]) = {
-    if (!l.equational) {
-      val (norm, addInfo) = normalize_andTrack(l.left)
-      (Literal(norm, l.polarity), addInfo)
-    } else {
-      val (normLeft, addInfoLeft) = normalize_andTrack(l.left)
-      val (normRight, addInfoRight) = normalize_andTrack(l.right)
-      (normLeft, normRight) match {
-        case (a, b) if a == b => (Literal(LitTrue(), l.polarity),addInfoLeft ++ addInfoRight :+ (Seq.empty,31)) //todo: make sure this is right
-        case _ => (Literal.mkLit(normLeft, normRight, l.polarity, l.oriented),addInfoLeft ++ addInfoRight)
-      }
-    }
-  }
-
   private final val CANNOTAPPLY = 0
   private final val VARLEFT = 1
   private final val VARRIGHT = 2
@@ -1108,16 +1072,6 @@ object Simp extends CalculusRule {
   }
 
   final def apply(lit: Literal)(implicit sig: Signature): Literal = PolaritySwitch(eqSimp(lit))
-
-  final def apply_infoUnderBinder(lit: Literal)(implicit sig: Signature): (Literal, Boolean) = {
-    val (simpTerm, rewrittenUnderBinder) = eqSimp_rwUnderBinder(lit)
-    (PolaritySwitch(simpTerm),rewrittenUnderBinder)
-  }
-
-  final def apply_andTrack(lit: Literal)(implicit sig: Signature): (Literal, Seq[(Seq[Int], Int)]) = {
-    val (simpTerm, addInfo) = eqSimp_andTrack(lit)
-    (PolaritySwitch(simpTerm), addInfo)
-  }
 
   /** Only directly use this method if you really know what you are doing.
     * It applies destructive equality resolution and thus needs to be applied to the clause as a whole.
@@ -1175,33 +1129,17 @@ object Simp extends CalculusRule {
 
   final def apply(cl: Clause)(implicit sig: Signature): Clause = Clause(apply(cl.lits)(using sig))
 
-  final def shallowSimp(lits: Seq[Literal])(implicit sig: Signature): Seq[Literal] = {
-    var newLits: Seq[Literal] = Vector.empty
-    val litIt = lits.iterator
-    while (litIt.hasNext) {
-      val lit0 = litIt.next()
-      val lit = apply(lit0)(using sig)
-      if (!Literal.isFalse(lit)) {
-        if (!newLits.contains(lit)) {
-          newLits = newLits :+ lit
-        }
-      }
-    }
-    newLits
-  }
+  final def shallowSimp(lits: Seq[Literal])(implicit sig: Signature): Seq[Literal] =
+    shallowSimpWithInfo(lits)._1
 
-  /** Return simplified literals, rewriting-under-binders information, and whether
-    * deleting a false literal used distinctness beneath lambdas.
-    */
-  final def shallowSimp_rwUnderBinder(lits: Seq[Literal])(implicit sig: Signature): (Seq[Literal], Boolean, Boolean) = {
+  /** Also report whether deleting a false literal used distinctness beneath lambdas. */
+  final def shallowSimpWithInfo(lits: Seq[Literal])(implicit sig: Signature): (Seq[Literal], Boolean) = {
     var newLits: Seq[Literal] = Vector.empty
     val litIt = lits.iterator
-    var rewrittenUnderBinder = false
     var usedLambdaDistinctness = false
     while (litIt.hasNext) {
       val lit0 = litIt.next()
-      val (lit, rewrittenUnderBinder0) = apply_infoUnderBinder(lit0)(sig)
-      if (rewrittenUnderBinder0) rewrittenUnderBinder = true
+      val lit = apply(lit0)(using sig)
       val (isFalse, lambdaDistinctness) = Literal.isFalseWithInfo(lit)
       if (lambdaDistinctness) usedLambdaDistinctness = true
       if (!isFalse) {
@@ -1210,38 +1148,16 @@ object Simp extends CalculusRule {
         }
       }
     }
-    (newLits, rewrittenUnderBinder, usedLambdaDistinctness)
-  }
-
-  final def shallowSimp_andTrack(lits: Seq[Literal])(implicit sig: Signature): (Seq[Literal], Seq[(Seq[Int], Int)]) = {
-    var newLits: Seq[Literal] = Vector.empty
-    var addInfo:  Seq[(Seq[Int], Int)] = Seq.empty
-    val litIt = lits.iterator
-    while (litIt.hasNext) {
-      val lit0 = litIt.next()
-      val (lit, addInfoLit) = apply_andTrack(lit0)(sig)
-      if (!Literal.isFalse(lit)) {
-        if (!newLits.contains(lit)) {
-          newLits = newLits :+ lit
-          addInfo = addInfo ++ addInfoLit
-        }
-      }
-    }
-    (newLits, addInfo)
+    (newLits, usedLambdaDistinctness)
   }
 
   final def shallowSimp(cl: Clause)(implicit sig: Signature): Clause = {
     Clause(shallowSimp(cl.lits)(using sig))
   }
 
-  final def shallowSimp_rwUnderBinder(cl: Clause)(implicit sig: Signature): (Clause, Boolean, Boolean) = {
-    val (simpLits, rewrittenUnderBinder, usedLambdaDistinctness) = shallowSimp_rwUnderBinder(cl.lits)(sig)
-    (Clause(simpLits),rewrittenUnderBinder,usedLambdaDistinctness)
-  }
-
-  final def shallowSimp_andTrack(cl: Clause)(implicit sig: Signature): (Clause, Seq[(Seq[Int], Int)]) = {
-    val (simpLits, addInfo) = shallowSimp_andTrack(cl.lits)(sig)
-    (Clause(simpLits), addInfo)
+  final def shallowSimpWithInfo(cl: Clause)(implicit sig: Signature): (Clause, Boolean) = {
+    val (simpLits, usedLambdaDistinctness) = shallowSimpWithInfo(cl.lits)
+    (Clause(simpLits), usedLambdaDistinctness)
   }
 
   final def detUniInferences(cl: Clause)(implicit sig: Signature): Seq[(Clause, AddInfoDetUni)] = {
@@ -1257,15 +1173,14 @@ object Simp extends CalculusRule {
     val substPosLits = posLits.map(lit => lit.copy(lit = lit.lit.substituteOrdered(normSubst)._1))
     val numPosLits = posLits.length
     // todo: so far we lack the info for the positive literals!
-    val res = processedNegLits.map{nLits =>
-      val addInfoFinal = if (true) {
-        // todo: replace condition with flag
-        val encSubst = ToTHF.apply_andTrack(normSubst, Subst.id, cl.implicitlyBound, cl.typeVars)(sig)._2
-        val shiftedImpTransf = if (numPosLits == 0) nLits.impTransf
-          else nLits.impTransf.copy(flippedLits = nLits.impTransf.flippedLits.map{_ + numPosLits}, normalizedEq = nLits.impTransf.normalizedEq.map{nLit => (nLit._1 + numPosLits,nLit._2)})
-      AddInfoUniWithSubst(normSubst,Subst.id,encSubst,shiftedImpTransf)
-    } else AddInfoUniWithSubst()
-      (Clause(substPosLits.map(_.lit) ++ nLits.lits.map(_.lit)), AddInfoDetUni(addInfoFinal,BranchState(substPosLits ++ nLits.lits,nLits.decomp)))}
+    val encSubst = ToTHF.apply_andTrack(normSubst, Subst.id, cl.implicitlyBound, cl.typeVars)(sig)._2
+    val res = processedNegLits.map { nLits =>
+      val shiftedImpTransf = if (numPosLits == 0) nLits.impTransf
+        else nLits.impTransf.copy(flippedLits = nLits.impTransf.flippedLits.map(_ + numPosLits),
+          normalizedEq = nLits.impTransf.normalizedEq.map { case (idx, norm) => (idx + numPosLits, norm) })
+      val addInfoFinal = AddInfoUniWithSubst(normSubst, Subst.id, encSubst, shiftedImpTransf)
+      (Clause(substPosLits.map(_.lit) ++ nLits.lits.map(_.lit)), AddInfoDetUni(addInfoFinal, BranchState(substPosLits ++ nLits.lits, nLits.decomp)))
+    }
     leo.modules.myAssert(res.map(_._1).forall(Clause.wellTyped),
       s"Not well typed: ${res.map(_._1).filterNot(Clause.wellTyped).map(_.pretty(sig)).mkString("\n")}"
     )
@@ -1447,28 +1362,6 @@ object Simp extends CalculusRule {
     val result = simp
     if (t.sharing) Term.insert(result)
     else result
-  }
-
-  final def normalize_rwUnderBinder(t: Term): (Term, Boolean) = {
-    // termSimp(t)
-    import leo.modules.procedures.{Simplification, GroundArithmeticEval}
-    val arith = GroundArithmeticEval.apply(t)
-    val (simp, rewrittenUnderBinder) = Simplification.apply_rwUnderBinder(arith)
-
-    val result = simp
-    if (t.sharing) (Term.insert(result), rewrittenUnderBinder)
-    else (result, rewrittenUnderBinder)
-  }
-
-  final def normalize_andTrack(t: Term): (Term, Seq[(Seq[Int], Int)]) = {
-    // termSimp(t)
-    import leo.modules.procedures.{Simplification, GroundArithmeticEval}
-    val arith = GroundArithmeticEval.apply(t)
-    val (simp, addInfo) = Simplification.track(arith)
-
-    val result = simp
-    if (t.sharing) (Term.insert(result), addInfo)
-    else (result, addInfo)
   }
 
   /**

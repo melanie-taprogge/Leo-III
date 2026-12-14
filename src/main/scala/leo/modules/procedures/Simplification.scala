@@ -3,7 +3,6 @@ package leo.modules.procedures
 import leo.Out
 import leo.datastructures.{Literal, Rat, Real, Term, Type}
 import leo.datastructures.Term.local._
-import leo.modules.calculus.RewriteState
 
 import scala.annotation.{switch, tailrec}
 
@@ -54,15 +53,6 @@ object Simplification extends Function1[Term, Term] {
     *
     * @return The term that is created by exhaustively applying all the rewriting rules given in [[Simplification]].
     */
-
-  final def apply_rwUnderBinder(term: Term, extensional: Boolean): (Term, Boolean) = {
-    val st = new RewriteState
-    val term0 = term.betaNormalize
-    (apply0(term0, extensional, st).betaNormalize, st.rewriteUnderBinderHappened)
-  }
-  final def apply_rwUnderBinder(term: Term): (Term, Boolean) = apply_rwUnderBinder(term, extensional = true)
-
-
   final def apply(term: Term, extensional: Boolean): Term = {
     val term0 = term.betaNormalize
     apply0(term0, extensional).betaNormalize
@@ -80,13 +70,7 @@ object Simplification extends Function1[Term, Term] {
   // TODO: Check if the four simplifications are really "extensional" and not just straight-forward
   // Boolean (with equality) identities
 
-
-  final def track(term: Term): (Term, Seq[(Seq[Int], Int)]) = {
-    val (restult) = apply0(term.betaNormalize, true)
-    (restult.betaNormalize,Seq.empty)
-  }
-
-  private final def apply0(term: Term, extensional: Boolean, st: RewriteState = new RewriteState): Term = {
+  private final def apply0(term: Term, extensional: Boolean): Term = {
     import leo.datastructures.Term.{:::>, TypeLambda, Bound, Symbol, ∙, Rational, Real}
     import leo.modules.HOLSignature.{
       Exists, Forall, TyForall, &, |||, LitTrue, LitFalse, ===, !===, Not, Impl, <=>,
@@ -94,7 +78,7 @@ object Simplification extends Function1[Term, Term] {
     }
 
     @inline def simpTermOrType(arg: Either[Term, Type]): Either[Term, Type] = arg match {
-      case Left(arg0) => Left(apply0(arg0, extensional, st))
+      case Left(arg0) => Left(apply0(arg0, extensional))
       case Right(arg0) => Right(arg0)
     }
 
@@ -102,12 +86,10 @@ object Simplification extends Function1[Term, Term] {
       case Bound(_, _) => term
       case Symbol(_) => term
       case ty :::> body =>
-        val simpBody = apply0(body, extensional, st)
-        if (body != simpBody) st.rewriteUnderBinderHappened = true
+        val simpBody = apply0(body, extensional)
         mkTermAbs(ty, simpBody)
       case TypeLambda(body) =>
-        val simpBody = apply0(body, extensional, st)
-        if (body != simpBody) st.rewriteUnderBinderHappened = true
+        val simpBody = apply0(body, extensional)
         mkTypeAbs(simpBody)
       case Rational(n, d) => (mkRational).tupled(normalizeRat(n, d))
       case Real(w, d, e) => (mkReal).tupled(normalizeReal(w, d, e))
@@ -117,8 +99,8 @@ object Simplification extends Function1[Term, Term] {
             (id: @switch) match {
               case |||.key =>
                 val (left, right) = |||.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 (simpLeft, simpRight) match {
                   // - `s \/ s -> s`
                   case (l, r) if l == r => l
@@ -135,8 +117,8 @@ object Simplification extends Function1[Term, Term] {
                 }
               case &.key =>
                 val (left, right) = &.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 (simpLeft, simpRight) match {
                   // - `s /\ s -> s`
                   case (l, r) if l == r => l
@@ -153,8 +135,8 @@ object Simplification extends Function1[Term, Term] {
                 }
               case Impl.key =>
                 val (left, right) = Impl.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 (simpLeft, simpRight) match {
                   // s => T -> T
                   case (_, LitTrue()) => LitTrue
@@ -165,15 +147,15 @@ object Simplification extends Function1[Term, Term] {
                   // s => F -> ~s
                   case (_, LitFalse()) =>
                     val intermediate = mkTermApp(mkAtom(Not.key, Not.ty), simpLeft)
-                    apply0(intermediate, extensional, st)
+                    apply0(intermediate, extensional)
                   // s => s -> T
                   case (l, r) if l == r => LitTrue()
                   case (l, r) => mkTermApp(f, Seq(l, r))
                 }
               case <=>.key =>
                 val (left, right) = <=>.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 (simpLeft, simpRight) match {
                   // s <=> T -> s
                   case (l, LitTrue()) => l
@@ -181,17 +163,17 @@ object Simplification extends Function1[Term, Term] {
                   // F <=> s -> ~s
                   case (LitFalse(), _) =>
                     val intermediate = mkTermApp(mkAtom(Not.key, Not.ty), simpRight)
-                    apply0(intermediate, extensional, st)
+                    apply0(intermediate, extensional)
                   case (_, LitFalse()) =>
                     val intermediate = mkTermApp(mkAtom(Not.key, Not.ty), simpLeft)
-                    apply0(intermediate, extensional, st)
+                    apply0(intermediate, extensional)
                   // s <=> s -> T
                   case (l, r) if l == r => LitTrue()
                   case (l, r) => mkTermApp(f, Seq(l, r))
                 }
               case Not.key =>
                 val body = Not.unapply(term).get
-                val simpBody = apply0(body, extensional, st)
+                val simpBody = apply0(body, extensional)
                 simpBody match {
                   // - `~T -> F`
                   case LitTrue() => LitFalse
@@ -203,8 +185,8 @@ object Simplification extends Function1[Term, Term] {
                 }
               case ===.key =>
                 val (left, right) = ===.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 if (extensional) {
                   (simpLeft, simpRight) match {
                     // - `s = T -> s`
@@ -213,10 +195,10 @@ object Simplification extends Function1[Term, Term] {
                     // - `s = F -> ~s`
                     case (_, LitFalse()) =>
                       val intermediate = mkTermApp(mkAtom(Not.key, Not.ty), simpLeft)
-                      apply0(intermediate, extensional, st)
+                      apply0(intermediate, extensional)
                     case (LitFalse(), _) =>
                       val intermediate = mkTermApp(mkAtom(Not.key, Not.ty), simpRight)
-                      apply0(intermediate, extensional, st)
+                      apply0(intermediate, extensional)
                     // - `t = t -> T`
                     case (l, r) if l == r => LitTrue
                     case (l, r) => mkApp(f, Seq(Right(l.ty), Left(l), Left(r)))
@@ -230,8 +212,8 @@ object Simplification extends Function1[Term, Term] {
                 }
               case !===.key =>
                 val (left, right) = !===.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 if (extensional) {
                   (simpLeft, simpRight) match {
                     // - `s != F -> s`
@@ -240,10 +222,10 @@ object Simplification extends Function1[Term, Term] {
                     // - `s != T -> ~s`
                     case (_, LitTrue()) =>
                       val intermediate = mkTermApp(mkAtom(Not.key, Not.ty), simpLeft)
-                      apply0(intermediate, extensional, st)
+                      apply0(intermediate, extensional)
                     case (LitTrue(), _) =>
                       val intermediate = mkTermApp(mkAtom(Not.key, Not.ty), simpRight)
-                      apply0(intermediate, extensional, st)
+                      apply0(intermediate, extensional)
                     // - `t != t -> F`
                     case (l, r) if l == r => LitFalse
                     case (l, r) => mkApp(f, Seq(Right(l.ty), Left(l), Left(r)))
@@ -257,32 +239,27 @@ object Simplification extends Function1[Term, Term] {
                 }
               case Forall.key =>
                 val body = Forall.unapply(term).get
-                val simpBody = apply0(body, extensional, st)
-                if (body != simpBody) st.rewriteUnderBinderHappened = true
+                val simpBody = apply0(body, extensional)
                 simpBody match {
                   // - ∀x. s -> s if x not free in s
                   // - ∃x. s -> s if x not free in s
                   case _ :::> absBody if !absBody.looseBounds.contains(1) =>
-                    if (absBody.hasBinder) st.rewriteUnderBinderHappened = true
                     absBody.lift(-1)
                   case _ => mkApp(f, Seq(Right(simpBody.ty._funDomainType), Left(simpBody)))
                 }
               case Exists.key =>
                 val body = Exists.unapply(term).get
-                val simpBody = apply0(body, extensional, st)
-                if (body != simpBody) st.rewriteUnderBinderHappened = true
+                val simpBody = apply0(body, extensional)
                 simpBody match {
                   // - ∀x. s -> s if x not free in s
                   // - ∃x. s -> s if x not free in s
                   case _ :::> absBody if !absBody.looseBounds.contains(1) =>
-                    if (absBody.hasBinder) st.rewriteUnderBinderHappened = true
                     absBody.lift(-1)
                   case _ => mkApp(f, Seq(Right(simpBody.ty._funDomainType), Left(simpBody)))
                 }
               case TyForall.key =>
                 val body = TyForall.unapply(term).get
-                val simpBody = apply0(body, extensional, st)
-                if (body != simpBody) st.rewriteUnderBinderHappened = true
+                val simpBody = apply0(body, extensional)
                 simpBody match {
                   // - Πx. s -> s if x is not free in s
                   case TypeLambda(absBody) if !absBody.tyFV.contains(1) => absBody.lift(0, -1)
@@ -290,23 +267,23 @@ object Simplification extends Function1[Term, Term] {
                 }
               case HOLDifference.key =>
                 val (left, right) = HOLDifference.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 mkTermApp(mkTypeApp(HOLSum, simpLeft.ty), Seq(simpLeft, mkTermApp(mkTypeApp(HOLUnaryMinus, simpRight.ty), simpRight)))
               case HOLLessEq.key =>
                 val (left, right) = HOLLessEq.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 mkTermApp(mkAtom(|||.key, |||.ty), Seq(mkTermApp(mkTypeApp(HOLLess, simpLeft.ty), Seq(simpLeft, simpRight)), ===(simpLeft, simpRight)))
               case HOLGreater.key =>
                 val (left, right) = HOLGreater.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 mkTermApp(mkTypeApp(HOLLess, simpLeft.ty), Seq(simpRight, simpLeft))
               case HOLGreaterEq.key =>
                 val (left, right) = HOLGreaterEq.unapply(term).get
-                val simpLeft = apply0(left, extensional, st)
-                val simpRight = apply0(right, extensional, st)
+                val simpLeft = apply0(left, extensional)
+                val simpRight = apply0(right, extensional)
                 mkTermApp(mkAtom(|||.key, |||.ty), Seq(mkTermApp(mkTypeApp(HOLLess, simpLeft.ty), Seq(simpRight, simpLeft)), ===(simpLeft, simpRight)))
               case _ => mkApp(f, args.map(simpTermOrType))
             }
