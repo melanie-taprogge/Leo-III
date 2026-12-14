@@ -1,7 +1,7 @@
 package leo.modules.output.LPoutput
 
 import leo.Out
-import leo.datastructures.{Clause, ClauseAnnotation, ClausePosition, ClauseProxy, GeneralizationOccurrence, GeneralizationStep, Literal, MoveQuantStep, MoveTypeQuantStep, Position, QuantExists, QuantPolarity, QuantUniv, Role_Definition, Signature, SkolemStep, Term, Type, isPropSet}
+import leo.datastructures.{Clause, ClauseAnnotation, ClausePosition, ClauseProxy, GeneralizationOccurrence, GeneralizationStep, Literal, MoveQuantStep, MoveTypeQuantStep, Position, QuantExists, QuantPolarity, QuantUniv, Role_Definition, Signature, SkolemStep, Term, Type, TypeSkolemStep, isPropSet}
 import leo.datastructures.Term.{:::>, TypeLambda}
 import leo.modules.HOLSignature.{&, Exists, Forall, Not, TyForall, |||}
 import leo.modules.calculus.{CnfConj, CnfSkolem, FullCNF, RenameCNF}
@@ -1228,7 +1228,15 @@ object ClausificationEncoding {
   def encSkolem(step: ClauseProxy,
                 parentProofs: Seq[LpTerm[Level.Obj]],
                 sig: LpSig,
-                useTypedIntroduction: Boolean = false): EncodeResult = {
+                useTypedIntroduction: Boolean = false,
+                typeSkolemDefinitionsAvailable: Boolean = true): EncodeResult = {
+    step.furtherInfo.cnfInfo.addInfoQuants match {
+      case Vector(info: TypeSkolemStep) =>
+        if (!typeSkolemDefinitionsAvailable)
+          return NotEncodable("type-Skolem replay requires emitted choice definitions")
+        return encTypeSkolem(step, info, parentProofs, sig, useTypedIntroduction)
+      case _ => ()
+    }
     val result = for {
       // Validate the source step and translate both clauses with shared variable names.
       ctx <- initSkolemContext(step, parentProofs, sig, useTypedIntroduction)
@@ -1249,6 +1257,70 @@ object ClausificationEncoding {
       case Left(reason) => NotEncodable(reason)
       case Right(scripts) => Encoded(scripts)
     }
+  }
+
+  /** Restore the selected negative type universal through a proved local equality. */
+  private def encTypeSkolem(step: ClauseProxy,
+                             info: TypeSkolemStep,
+                             parentProofs: Seq[LpTerm[Level.Obj]],
+                             sig: LpSig,
+                             useTypedIntroduction: Boolean): EncodeResult = {
+    def unsupported(reason: String): EncodeResult = NotEncodable(s"Type Skolemization step ${step.id}: $reason")
+    val parents = step.annotation.parents
+    if (step.annotation.fromRule != CnfSkolem || parents.size != 1 || parentProofs.size != 1 ||
+        info.position.cl != parents.head.cl)
+      return unsupported("expected a recorded position in the single formula parent")
+    val (key, arguments) = info.skolem match {
+      case Type.BaseType(key) => (key, Seq.empty[Type])
+      case Type.ComposedType(key, arguments) => (key, arguments)
+      case _ => return unsupported("expected a Skolem type constructor")
+    }
+    if (info.tyFVs.exists(_ <= 0) || info.tyFVs.distinct != info.tyFVs ||
+        arguments != info.tyFVs.map(Type.mkVarType) || !sig.typeNames.contains(key) ||
+        !sig.orig.typeConstructors.contains(key) || sig.orig(key)._kind.arity != info.tyFVs.size)
+      return unsupported("Skolem constructor does not match the recorded type dependencies")
+    if (!info.position.pos.seq.lastOption.contains(1))
+      return unsupported("negative-universal position must end in negation argument 1")
+
+    val parent = parents.head.cl
+    val typeVars = TypeVariableContext.forClause(step.cl)
+    val (variableMap, encoded) = lpClauseInst.apply_to_set(Seq(parent, step.cl), Seq.empty,
+      suppressReductionAt = Set(0), typeVars = typeVars)
+    val focus = info.position.copy(pos = Position(info.position.pos.seq.dropRight(1)))
+    val context = PatternBuilder.prepareClausePositionPattern(focus, typeVars) match {
+      case Right(value) => value
+      case Left(reason) => return unsupported(reason)
+    }
+    val quantified = context.selectedTerm match {
+      case Not(quantifier @ TyForall(TypeLambda(_))) => quantifier
+      case _ => return unsupported("recorded position must select a negated universal type quantifier")
+    }
+    if (quantified.fv.nonEmpty || !quantified.tyFV.subsetOf(info.tyFVs.toSet))
+      return unsupported("predicate has dependencies absent from the type-choice definition")
+    val predicate = term2LP(quantified, variableMap, typeVars = typeVars) match {
+      case LpTerm.App(LogicConst.cTypeForall, Seq(Arg.Explicit(value @ LpTerm.Lam(_, _)))) => value
+      case _ => return unsupported("expected an encoded type predicate abstraction")
+    }
+    val childSite = PatternBuilder.prepareClausePositionPattern(focus.copy(cl = step.cl), typeVars) match {
+      case Right(value) => value.selectedTerm
+      case Left(reason) => return unsupported(reason)
+    }
+    val equalityName = Name(s"typeSkolemEq_${step.id}")
+    val equalityType = LpType.Prf(LogicConst.Eq(HolBaseTypes.O,
+      term2LP(context.selectedTerm, variableMap, typeVars = typeVars),
+      term2LP(childSite, variableMap, typeVars = typeVars)))
+    val hole = LpTerm.Const[Level.Obj](SymRef.LP(QName.local("x")))
+    val pattern = context.plug(RewritePattern(hole, hole))
+    val theorem = Clausification.Inst.skolemNotTypeForall(predicate)
+    val parentProof = SubstitutionEncoding.instantiateClauseProof(parent, step.cl,
+      variableMap, parentProofs.head, typeContext = Some(typeVars))
+    Encoded(encClauseVariableIntroduction(encoded(1), useTypedIntroduction, sig) ++ Seq(
+      // Conversion proves the equality; its declared sides give rewrite a syntactic match.
+      Have(equalityName, equalityType, Seq(
+        Left(Simplify(unfoldTypeSymbols = Seq(SymRef.Leo(key)))),
+        Left(Refine(proofTermAsTacticArg(theorem))))),
+      Rewrite(Some(pattern), proofTermAsTacticArg(lpTermBuilder.localObj(equalityName)), Side.Left),
+      Refine(proofTermAsTacticArg(parentProof))))
   }
 
   /** Locate the recorded parent quantifier, check its kind against the polarity,

@@ -9,6 +9,7 @@ object Clausification {
 
     private val skolemExistsStr = "∃_skolem"
     private val skolemNotForallStr = "∀_skolem"
+    private val skolemNotTypeForallStr = "∀ₚ_skolem"
     private val notExistsForallNotStr = "¬∃=∀¬"
     private val forallAndDistLeftStr = "∀∧_dist_l"
     private val forallAndDistRightStr = "∀∧_dist_r"
@@ -17,6 +18,7 @@ object Clausification {
 
     private[Clausification] val skolemExists: SymRef = SymRef.LP(QName.local(skolemExistsStr))
     private[Clausification] val skolemNotForall: SymRef = SymRef.LP(QName.local(skolemNotForallStr))
+    private[Clausification] val skolemNotTypeForall: SymRef = SymRef.LP(QName.local(skolemNotTypeForallStr))
     private[Clausification] val notExistsForallNot: SymRef = SymRef.LP(QName.local(notExistsForallNotStr))
     private[Clausification] val forallAndDistLeft: SymRef = SymRef.LP(QName.local(forallAndDistLeftStr))
     private[Clausification] val forallAndDistRight: SymRef = SymRef.LP(QName.local(forallAndDistRightStr))
@@ -28,6 +30,7 @@ object Clausification {
     def boolBridge[L <: Level]: LpTerm.Const[L] = LpTerm.Const[L](Names.boolBridge)
     def skolemExists[L <: Level]: LpTerm.Const[L] = LpTerm.Const[L](Names.skolemExists)
     def skolemNotForall[L <: Level]: LpTerm.Const[L] = LpTerm.Const[L](Names.skolemNotForall)
+    def skolemNotTypeForall[L <: Level]: LpTerm.Const[L] = LpTerm.Const[L](Names.skolemNotTypeForall)
     def notExistsForallNot[L <: Level]: LpTerm.Const[L] = LpTerm.Const[L](Names.notExistsForallNot)
     def forallAndDistLeft[L <: Level]: LpTerm.Const[L] = LpTerm.Const[L](Names.forallAndDistLeft)
     def forallAndDistRight[L <: Level]: LpTerm.Const[L] = LpTerm.Const[L](Names.forallAndDistRight)
@@ -36,6 +39,9 @@ object Clausification {
   }
 
   object Inst {
+    def skolemNotTypeForall(predicate: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+      LpTerm.App[Level.Obj](Terms.skolemNotTypeForall[Level.Obj], Seq(Arg.Explicit(predicate)))
+
     def skolemExists(ty: OlMonoType, predicate: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
       LpTerm.App[Level.Obj](Terms.skolemExists[Level.Obj],
         Seq(Arg.ExplicitTypeArg(ty), Arg.Explicit(predicate)))

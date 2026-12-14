@@ -169,7 +169,8 @@ object LpProofScript {
     * @param unfold Only unfold specific symbols
     * @param onlyBeta Only ß-reduce, do not apply rewrite rules
     * */
-  final case class Simplify(unfold: Seq[Name] = Seq.empty, onlyBeta: Boolean = false) extends LpProofScript
+  final case class Simplify(unfold: Seq[Name] = Seq.empty, onlyBeta: Boolean = false,
+                            unfoldTypeSymbols: Seq[SymRef] = Seq.empty) extends LpProofScript
   /** Repeat a given tactic until the goal is resolved or does not change anymore */
   final case class Repeat(step: LpProofScript) extends LpProofScript
   /** Try the second tactic only if the first fails. */
