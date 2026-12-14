@@ -468,9 +468,14 @@ object CoreCNF {
                 val eventAfter = Clause(Literal(event.afterFormula, true))
                 finishSegment(eventBefore)
                 val position = ClausePosition(currentClause, 0, Literal.leftSide, event.position)
-                val skolemInfo = addInfo.map(_.copy(position = Some(position)))
+                val skolemInfo: Vector[QuantStep] = data match {
+                  case TypeSkolemData(skolem, tyFVs) =>
+                    Vector(TypeSkolemStep(skolem, tyFVs, position))
+                  case _: TermSkolemData =>
+                    addInfo.map(_.copy(position = Some(position))).toVector
+                }
                 parent = emit(Skolemization(eventAfter, parent, data, position,
-                  AddInfoCnf(addInfoQuants = skolemInfo.toVector)))
+                  AddInfoCnf(addInfoQuants = skolemInfo)))
                 currentClause = eventAfter
             }
             fragment = event.remainingFragment

@@ -181,6 +181,10 @@ final case class SkolemStep(sko: Signature.Key,
                              polarity: QuantPolarity,
                              position: Option[ClausePosition] = None // Eliminated quantifier in the immediate formula parent.
                            ) extends QuantStep
+/** Type replacement and dependencies in constructor-argument order. */
+final case class TypeSkolemStep(skolem: Type,
+                                tyFVs: Seq[Int],
+                                position: ClausePosition) extends QuantStep
 /** One generalization in its complete intermediate clause context.
   * position.cl is the clause immediately before the generalization; after is
   * its immediate result, before further clausification.
