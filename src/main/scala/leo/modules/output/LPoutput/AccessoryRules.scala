@@ -44,10 +44,10 @@ object AccessoryRules {
     }
   }
 
-  def flipStep(litCount: Int, clauseLen: Int, pol: Boolean, eqType: lpOlType, embedInPattern: Option[lpOlTerm => lpOlTerm] = None): lpRewrite = {
+  def flipStep(litCount: Int, clauseLen: Int, pol: Boolean, embedInPattern: Option[lpOlTerm => lpOlTerm] = None): lpRewrite = {
     val rewritePatternEq = generateClausePattern(Seq(litCount), clauseLen, pol)
     val pattern = if (!embedInPattern.isDefined) rewritePatternEq else embedInPattern.get(rewritePatternEq)
-    lpRewrite(Some(lpRewritePattern(pattern)), lpFunctionApp(flipLiteral.name, Seq.empty, Seq(eqType)))
+    lpRewrite(Some(lpRewritePattern(pattern)), flipLiteral.name)
   }
 
   def extractSides(lit0:lpOlTerm):(Option[lpOlTerm], Option[lpOlTerm], Option[lpOlType], Boolean, Boolean)={
@@ -65,7 +65,7 @@ object AccessoryRules {
     val (lhs0, rhs0, ty0, pol0, eq0) = extractSides(lit0)
     val (lhs1, rhs1, _, pol1, eq1) = extractSides(lit1)
     if ((eq0 == eq1) && (pol0 == pol1) && (rhs0 == lhs1) && (lhs0 == rhs1)) {
-      val rewriteStep = flipStep(litCount,clauseLen,pol0,ty0.get)
+      val rewriteStep = flipStep(litCount,clauseLen,pol0)
       Some(rewriteStep)
     }
     else None
@@ -88,7 +88,7 @@ object AccessoryRules {
     val rewritePattern = Some(lpRewritePattern(embclausePattern))
 
     def flipRewriteStep(pol: Boolean, eqType: lpOlType): lpProofScriptStep = {
-      val ordinaryRewrite = flipStep(litCount, clauseLen, pol, eqType, embedInPattern)
+      val ordinaryRewrite = flipStep(litCount, clauseLen, pol, embedInPattern)
       // Unfolding ⤳d only helps for functional equality and fails if no dependent arrow is present.
       if (useFallback && eqType.isInstanceOf[lpOlFunctionType]) {
         lpRewriteWithDepArrowFallback(ordinaryRewrite.rewritePattern0, ordinaryRewrite.rewriteTerm, ordinaryRewrite.rwRhs)
