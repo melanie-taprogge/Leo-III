@@ -94,19 +94,19 @@ package object datastructures {
 
 
     /** Returns true if `this` is less than `that` */
-    def <  (that: A): Boolean = (this compare that) <  0
+    def <  (that: A): Boolean = (this `compare` that) <  0
 
     /** Returns true if `this` is greater than `that`. */
-    def >  (that: A): Boolean = (this compare that) >  0
+    def >  (that: A): Boolean = (this `compare` that) >  0
 
     /** Returns true if `this` is less than or equivalent to `that`. */
-    def <= (that: A): Boolean = (this compare that) <= 0
+    def <= (that: A): Boolean = (this `compare` that) <= 0
 
     /** Returns true if `this` is greater than or equivalent to `that`.  */
-    def >= (that: A): Boolean = (this compare that) >= 0
+    def >= (that: A): Boolean = (this `compare` that) >= 0
 
     /** Returns true if `this` is equivalent to `that`.  */
-    def ~  (that: A): Boolean = (this compare that) == 0
+    def ~  (that: A): Boolean = (this `compare` that) == 0
   }
 
   trait TermOrdering {
@@ -226,10 +226,10 @@ package object datastructures {
   trait Precedence {
     type Const = Signature.Key
     def compare(x: Const, y: Const)(implicit sig: Signature): CMP_Result
-    def gt(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(sig) == CMP_GT
-    def ge(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(sig) == CMP_GT || compare(x,y)(sig) == CMP_EQ
-    def lt(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(sig) == CMP_LT
-    def le(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(sig) == CMP_LT || compare(x,y)(sig) == CMP_EQ
+    def gt(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(using sig) == CMP_GT
+    def ge(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(using sig) == CMP_GT || compare(x,y)(using sig) == CMP_EQ
+    def lt(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(using sig) == CMP_LT
+    def le(x: Const, y: Const)(implicit sig: Signature): Boolean = compare(x,y)(using sig) == CMP_LT || compare(x,y)(using sig) == CMP_EQ
 
     protected final def intToCMPRes(x: Int, y: Int): CMP_Result = {
       if (x > y) CMP_GT
@@ -708,8 +708,10 @@ package object datastructures {
     if (args.isEmpty) (acc, Seq.empty)
     else {
       val hd = args.head
-      if (hd.isLeft) (acc, args.map(_.left.get))
-      else partitionArgs0(acc :+ hd.right.get, args.tail)
+      hd match {
+        case Left(_) => (acc, args.map(_.left.get))
+        case Right(te) => partitionArgs0(acc :+ te, args.tail)
+      }
     }
   }
 
@@ -718,8 +720,10 @@ package object datastructures {
     if (args.isEmpty) acc
     else {
       val hd = args.head
-      if (hd.isLeft) acc
-      else typeArgs0(acc :+ hd.right.get, args.tail)
+      hd match {
+        case Left(_) => acc
+        case Right(ty) => typeArgs0(acc :+ ty, args.tail)
+      }
     }
   }
 
@@ -727,8 +731,10 @@ package object datastructures {
     if (args.isEmpty) Seq.empty
     else {
       val hd = args.head
-      if (hd.isLeft) args.map(_.left.get)
-      else termArgs(args.tail)
+      hd match {
+        case Left(_) => args.map(_.left.get)
+        case Right(_) => termArgs(args.tail)
+      }
     }
   }
 

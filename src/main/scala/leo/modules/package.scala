@@ -112,7 +112,7 @@ package object modules {
     val sb: StringBuilder = new StringBuilder()
     sig.allUserConstants.foreach { key =>
       val name = sig.apply(key).name
-      sb.append(ToTHF(key)(sig))
+      sb.append(ToTHF(key)(using sig))
       sb.append("\n")
     }
     sb.dropRight(1).toString()
@@ -254,7 +254,7 @@ package object modules {
 
   private def mkTPTP(cl : ClauseProxy, uniqueBinderNames: Boolean)(sig: Signature) : String = {
     try{
-      ToTHF.withAnnotation(cl, uniqueBinderNames)(sig)
+      ToTHF.withAnnotation(cl, uniqueBinderNames)(using sig)
     } catch {
       case e : Throwable => leo.Out.warn(s"Could not translate: ${cl.pretty}.\n Error: ${e.toString}"); cl.pretty
     }
