@@ -1214,8 +1214,7 @@ object PreUniVerification {
     // Encodings and prelim
 
     val addInfoUni = child.furtherInfo.addInfoUni
-    val addInfoUniRule = child.furtherInfo.addInfoUniRule
-    val mode = addInfoUniRule._1
+    val mode = child.furtherInfo.preUniMode
     Out.lp_debug_info(s"Encoding instance of PreUni, mode: ${if (mode.nonEmpty) mode else "<unset>"}")
 
     val UnificationEncoding.UniCtx(termSubst, _, deletedUniLits, litTransf) = UnificationEncoding.initUniCtxt(addInfoUni)

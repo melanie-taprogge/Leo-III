@@ -1,7 +1,6 @@
 package leo.datastructures
 
 import leo.datastructures.TPTP.AnnotatedFormula.FormulaType.FormulaType
-import leo.modules.HOLSignature.{LitFalse, LitTrue}
 import leo.modules.output.Output
 
 import scala.annotation.tailrec
@@ -278,9 +277,7 @@ case class AddInfoRewrite(rewriteRuleParentId: Long,
                           occurrence: Option[RewriteOccurrence] = None)
 
 sealed trait UniTermRhs
-case class UniTermByTerm(term: Term,
-                         tyVarCount: Int,
-                         varmap: Map[Int, String]) extends UniTermRhs
+case class UniTermByTerm(term: Term) extends UniTermRhs
 case class UniTermByBoundVar(targetIndex: Int) extends UniTermRhs
 
 case class UniTermSubst(sourceIndex: Int, rhs: UniTermRhs)
@@ -384,8 +381,6 @@ case class LiteralTransformation(flippedLits: Seq[Int] = Seq.empty,
 
 
 case class FurtherInfo (val addInfoSimpRule: Option[String] = None,
-                        val rwUnderBinder: Boolean = false,
-                        unencodableCNF: Boolean = false,
                         cnfInfo: AddInfoCnf = AddInfoCnf(),
                         cnfConjInfo: Option[AddInfoCnfConj] = None,
                         // A false literal was deleted by comparing bodies beneath lambdas.
@@ -394,13 +389,11 @@ case class FurtherInfo (val addInfoSimpRule: Option[String] = None,
   var miniscopeTrace: Option[MiniscopeTrace] = None
   var edLitBeforeAfter: Seq[(Literal,Literal)] = Seq.empty
   var addInfoBoolExt: Set[(Literal,Seq[Literal])] = Set.empty
-  var addInfoSimp: Seq[(Seq[Int],Int)] = Seq.empty
   /** None means that factoring reconstruction metadata was not recorded. */
   var addInfoEqFac: Option[AddInfoEqFac] = None
   var para: Option[AddInfoPara] = None
   var addInfoDefExp:Option[Literal] = None
-  var addInfoUniRule: (String,(Literal,Literal)) = ("",(Literal(LitFalse(),false),Literal(LitFalse(),false))) // todo for now I am doing it this way but maybe if i do not need this for other rules as well it would be better to use tuples
-  //var addInfoUni: (Seq[(Int,Any,Int,Map[Int,String])],Seq[(Int,Any)]) = (Seq.empty,Seq.empty)
+  var preUniMode: String = ""
   var addInfoUni: AddInfoUni = AddInfoUni()
   var addInfoDetUni: AddInfoDetUni = AddInfoDetUni()
   var addInfoRw: Seq[AddInfoRewrite] = Seq.empty

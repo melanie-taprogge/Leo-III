@@ -242,7 +242,7 @@ object ToTHF {
               case TermFront(t) =>
                 val newVars = t.looseBounds.map(k => (k, intToName(varmapSize + k - varmapMaxKey - 1)))
                 val varmap2 = varmap ++ newVars
-                val info = UniTermSubst(sourceIndex = i, rhs = UniTermByTerm(term = t, tyVarCount = tyVars.size, varmap = varmap2) )
+                val info = UniTermSubst(sourceIndex = i, rhs = UniTermByTerm(t))
                 addInfo = addInfo.copy(termSubsts = addInfo.termSubsts :+ info)
                 sb.append(s"bind(${varmap.apply(i)}, $$thf(${toTPTP0(t, tyVars.size, varmap2)(sig)}))")
               case BoundFront(j) =>
@@ -292,7 +292,7 @@ object ToTHF {
       override def apply(): String = sb.toString()
       override lazy val referencedSymbols: Set[Signature.Key] = {
         val termSymbols = substitution.termSubsts.iterator.collect {
-          case UniTermSubst(_, UniTermByTerm(term, _, _)) => term
+          case UniTermSubst(_, UniTermByTerm(term)) => term
         }.flatMap(term => term.symbols.distinct ++ term.typeSymbols)
         val typeSymbols = substitution.typeSubsts.iterator.collect {
           case UniTypeSubst(_, UniTypeByType(ty)) => ty

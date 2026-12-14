@@ -433,7 +433,7 @@ package inferenceControl {
                                      withLiteralInfo: Seq[LiteralInfo],
                                      intoLiteralInfo: Seq[LiteralInfo])(implicit sig: Signature): AnnotatedClause = {
 
-      val (result0,preSimp,simpUnderBilnder,usedLambdaDistinctness) = OrderedParamod(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm)(using sig)
+      val (result0,preSimp,_,usedLambdaDistinctness) = OrderedParamod(withClause, withIndex, withSide, shiftedIntoClause, intoIndex, intoSide, intoPos, shiftedIntoTerm)(using sig)
 
       val uniLit = result0.lits.last
       val (uniEqLeft,uniEqRight) = UnificationControl.getUniTaskFromLit(uniLit)
@@ -450,7 +450,7 @@ package inferenceControl {
           withLiteralInfo = withLiteralInfo, intoLiteralInfo = intoLiteralInfo))
         val intermediateClause =  if (result0 != preSimp) {
           val intermediateClause0 = AnnotatedClause(preSimp, InferredFrom(OrderedParamod, Seq(withWrapper, intoWrapper)), newProperties, addInfoPara)
-          val addInfoSimp = FurtherInfo(addInfoSimpRule = Some("paraSimp"), rwUnderBinder = simpUnderBilnder, simpUsedLambdaDistinctness = usedLambdaDistinctness)
+          val addInfoSimp = FurtherInfo(addInfoSimpRule = Some("paraSimp"), simpUsedLambdaDistinctness = usedLambdaDistinctness)
           AnnotatedClause(result0, InferredFrom(Simp, intermediateClause0), newProperties, addInfoSimp) // todo: properties and annotations
         }
         else {
@@ -477,7 +477,7 @@ package inferenceControl {
             val preSimpRes1 = preSimp.substituteOrdered(Subst.id, initialTypeSubst)(using sig)._1
             val preSimpRes2 = Clause(preSimpRes1.lits.map(l => Literal.mkLit(l.left.etaExpand, l.right.etaExpand, l.polarity, l.oriented)))
             val intermediateClause0 = AnnotatedClause(preSimpRes2, InferredFrom(OrderedParamod, Seq(withWrapper, intoWrapper)), newProperties, addInfoPara)
-            val addInfoSimp = FurtherInfo(addInfoSimpRule = Some("paraSimp"), rwUnderBinder = simpUnderBilnder, simpUsedLambdaDistinctness = usedLambdaDistinctness)
+            val addInfoSimp = FurtherInfo(addInfoSimpRule = Some("paraSimp"), simpUsedLambdaDistinctness = usedLambdaDistinctness)
             AnnotatedClause(result2, InferredFrom(Simp, intermediateClause0), newProperties, addInfoSimp)
           }else {
             AnnotatedClause(result2, InferredFrom(OrderedParamod, Seq(withWrapper, intoWrapper)), newProperties, addInfoPara)
@@ -1322,17 +1322,10 @@ package inferenceControl {
         UniLitInfo(uniLit.position, literal, info.normalize)
       }
       addInfoUnification.addInfoUni = AddInfoUni(addInfoUnification0, uniLitSubst, flippedIds, subst._1, subst._2)
-      if (rule == PreUni) addInfoUnification.addInfoUniRule = (mode, preUniModeLits(uniLitsInfo))
+      if (rule == PreUni) addInfoUnification.preUniMode = mode
       val res = AnnotatedClause(clause, Role_Plain, InferredFrom(rule, Seq((origin, tPTPRepresent))), leo.datastructures.deleteProp(ClauseAnnotation.PropNeedsUnification | ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified,origin.properties | ClauseAnnotation.PropUnified),addInfoUnification)
       res
     }
-
-    private final def preUniModeLits(uniLitsInfo: Seq[UniLitInfo]): (Literal, Literal) = {
-      val fallback = Literal(leo.modules.HOLSignature.LitFalse(),false)
-      (uniLitsInfo.headOption.map(_.literal).getOrElse(fallback), uniLitsInfo.drop(1).headOption.map(_.literal).getOrElse(fallback))
-    }
-
-
   }
 
   protected[modules] object BoolExtControl {
@@ -1946,8 +1939,8 @@ package inferenceControl {
         assert(Clause.unit(cl.cl))
         val lit = cl.cl.lits.head
         assert(!lit.equational)
-        val (newleft, rwUnderBinder0, addInforDefExp) = DefExpSimp.apply_andTrack(lit.left)(using sig)
-        val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), rwUnderBinder = rwUnderBinder0)
+        val (newleft, _, addInforDefExp) = DefExpSimp.apply_andTrack(lit.left)(using sig)
+        val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"))
         furtherInfo.addInfoDefExp = Some(Literal(addInforDefExp, lit.polarity))
         val result = AnnotatedClause(Clause(Literal(newleft, lit.polarity)), Role_Plain, InferredFrom(DefExpSimp, cl), cl.properties, furtherInfo)
         Out.trace(s"Def expansion: ${result.pretty(sig)}")
@@ -2172,7 +2165,6 @@ package inferenceControl {
         val result0 = if (simpResult == cl.cl) cl
 //        else AnnotatedClause(simpResult, cl.annotation, addProp(ClauseAnnotation.PropShallowSimplified,cl.properties))
         else {
-          //addInfoSimp.addInfoSimp = ...
           val furtherInfo = FurtherInfo(addInfoSimpRule = Some("uniLitSimp3"))
           AnnotatedClause(simpResult, InferredFrom(Simp, cl), addProp(ClauseAnnotation.PropShallowSimplified,cl.properties),furtherInfo)
         }
@@ -2252,9 +2244,9 @@ package inferenceControl {
         cl
       } else {
         //val simpresult = Simp.shallowSimp(cl.cl)
-        val (simpresult, rewrittenUnderBinder, usedLambdaDistinctness) = Simp.shallowSimp_rwUnderBinder(cl.cl)
+        val (simpresult, _, usedLambdaDistinctness) = Simp.shallowSimp_rwUnderBinder(cl.cl)
         val result = if (simpresult != cl.cl){
-          val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), rwUnderBinder = rewrittenUnderBinder, simpUsedLambdaDistinctness = usedLambdaDistinctness)
+          val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), simpUsedLambdaDistinctness = usedLambdaDistinctness)
           AnnotatedClause(simpresult, InferredFrom(Simp, cl), addProp(ClauseAnnotation.PropShallowSimplified, cl.properties), furtherInfo)
         }
         else cl
@@ -2376,13 +2368,12 @@ package inferenceControl {
           else deleteProp(ClauseAnnotation.PropFullySimplified | ClauseAnnotation.PropShallowSimplified,cl.properties)
           AnnotatedClause(newCl, Role_Plain, InferredFrom(RewriteSimp, Seq(cl) ++ rewriteRulesUsed.toSeq), newAnnotation, information)
         }
-        val (simpResult, rewrittenUnderBinder, usedLambdaDistinctness) = Simp.shallowSimp_rwUnderBinder(result0.cl)(using sig)
+        val (simpResult, _, usedLambdaDistinctness) = Simp.shallowSimp_rwUnderBinder(result0.cl)(using sig)
         val result = if (simpResult == result0.cl) result0
         else {
           //print(s"${result0.cl.pretty}\n")
           //print(s"${simpResult.pretty}\n")
-          //information.addInfoSimp = information.addInfoSimp ++ addInfo
-          val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), rwUnderBinder = rewrittenUnderBinder, simpUsedLambdaDistinctness = usedLambdaDistinctness)
+          val furtherInfo = FurtherInfo(addInfoSimpRule = Some("eqSimp"), simpUsedLambdaDistinctness = usedLambdaDistinctness)
           AnnotatedClause(simpResult, Role_Plain, InferredFrom(Simp, Seq(result0)), result0.properties, furtherInfo)
         }
         Out.debug(s"[Rewriting] Result: ${result.pretty(sig)}")

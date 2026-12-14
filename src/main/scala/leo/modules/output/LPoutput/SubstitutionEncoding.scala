@@ -38,7 +38,7 @@ object SubstitutionEncoding {
         case TermFront(term) =>
           result += UniTermSubst(
             sourceIndex,
-            UniTermByTerm(term.typeSubst(typeSubst), tyVarCount = 0, varmap = Map.empty)
+            UniTermByTerm(term.typeSubst(typeSubst))
           )
         case TypeFront(_) =>
           return Left(s"Encountered a type entry while reconstructing the term substitution for variable $sourceIndex")
@@ -202,7 +202,7 @@ object SubstitutionEncoding {
             Seq(Arg.ExplicitTypeArg[Level.Obj](expectedType))))
         }
 
-      case UniTermByTerm(term, _, _) =>
+      case UniTermByTerm(term) =>
         val currentVarMap = sharedVarMap.view.filterKeys(currentBoundIndices.contains).toMap
         val encTargetTerm = term2LP(term, currentVarMap, suppressReduction = false, replaceUnknownVars = true, typeVars = typeVars)
         Out.lp_debug_info(s"bind by term $encTargetTerm")

@@ -84,11 +84,9 @@ object LPoutput {
 
   final class lpProofObject {
     var etaExpFlag: Boolean = true
-    var defRuleDefined: Boolean = false
   }
 
-  final class lpProofStepInfo (val identicalSteps: mutable.HashMap[Long, QName] = mutable.HashMap.empty,
-                               val additionalDefinedSymbols: Set[Signature.Key] = Set.empty) //todo: remove additionalDefinedSymbols
+  final class lpProofStepInfo(val identicalSteps: mutable.HashMap[Long, QName] = mutable.HashMap.empty)
 
   /** A source step's proof, before assembly chooses its declaration wrapper. */
   final case class EncodedProofStep(source: ClauseProxy,
@@ -429,7 +427,7 @@ object LPoutput {
         }
 
         case leo.modules.calculus.RewriteSimp => replayWith(replayTypeSubstitution) {
-          val encodingRewrite = RewriteSimpEncoding.encRewrite(cl, cl.annotation.parents, cl.furtherInfo.addInfoSimp, parentProofs, sig, useTypedIntroduction = useTypedIntroduction)
+          val encodingRewrite = RewriteSimpEncoding.encRewrite(cl, cl.annotation.parents, parentProofs, sig, useTypedIntroduction = useTypedIntroduction)
           encodingRewrite match {
             case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "RewriteSimp", Left(scripts), None), outputInfo)
             case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "RewriteSimp", Left(Seq.empty), Some(reason)), outputInfo)
@@ -753,11 +751,6 @@ object LPoutput {
     val typeSkolems = prepareTypeSkolems(proof, sig, !gdv_mode)
     val proofSymbols = symbolsInProof(proof)
 
-    var tptpDefinedSymbols: Set[QName] = Set.empty
-    var additionalSymbols: Set[Signature.Key] = Set.empty
-    if ((sig.orig.allUserConstants intersect proofSymbols).filter(key => !isPropSet(Signature.PropSkolemConstant, sig.orig(key).flag)).map(sig.orig.apply(_).hasDefn).contains(true)) flagSt.defRuleDefined = true
-
-
     // encode the clauses representing the steps
     val compressedProof = proof
     var idClauseMap: mutable.HashMap[Long, ClauseProxy] = mutable.HashMap.empty
@@ -842,7 +835,6 @@ object LPoutput {
           enclosingNames = enclosingNames,
           transparentDefinitions = transparentDefinitions)
         identicalSteps ++= newInfo.identicalSteps
-        additionalSymbols = additionalSymbols ++ newInfo.additionalDefinedSymbols
         newProofSteps.foreach { result =>
           if (gdv_mode) {
             proofSteps = proofSteps :+ LpProofScript.Have(result.name, result.ty, result.body)
@@ -871,32 +863,6 @@ object LPoutput {
     proofFileSB.append(proofPrelude)
     if (splitAuxiliary) auxiliaryFileSB.append(proofPrelude)
 
-    // Generate declarations of symbols that are implicit in TPTP but not mapped to a Lambdapi encoding
-    /*
-    if (tptpDefinedSymbols.nonEmpty) {
-      Out.lp_debug_info(s"adding the following TPTPT defined symbols: ${tptpDefinedSymbols.map(_.local.value).mkString(", ")}")
-      var declareInts = false
-      val tptpSymbolsSB: mutable.StringBuilder = new StringBuilder()
-      tptpDefinedSymbols foreach { tptpSymbol =>
-        tptpSymbol match {
-          case LpTerm.TptpInt(_) =>
-            declareInts = true
-            val intDec = Stmt.Declaration(tptpSymbol.local,Seq(),LpType.El(HolBaseTypes.Int))
-            tptpSymbolsSB.append(Renderer.stmt(intDec,sig,RenderOptions(false,!outputSingleFile,monomorphic)))
-          case lpTptpOperator(name, ty, vars) =>
-            tptpSymbolsSB.append(lpTptpOperator(name, ty, vars).dec.pretty)
-          case _ => Out.lp_debug_info(s"LP-Encoding: Found TPTP defined symbol ${tptpSymbol.pretty(sig)}")
-        }
-      }
-      if (declareInts) {
-        val intDec = lpDeclaration(lpIntType, Seq(), lpSet)
-        Out.lp_debug_info(s"need to define ints: ${intDec.pretty}")
-        tptpSymbolsSB.insert(0, intDec.pretty)
-      }
-      signatureFileSB.append("// TPTP SYMBOL ENCODINGS /////////////////////////////////\n\n")
-      signatureFileSB.append(tptpSymbolsSB)
-    }
-    */
     if (typeDecSB.length != 0) {
       signatureFileSB.append("\n\n// OBJECT DECLARATIONS ///////////////////////////////////\n\n")
       signatureFileSB.append(typeDecSB)
