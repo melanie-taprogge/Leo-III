@@ -162,30 +162,6 @@ object LPoutput {
     toProofStepOld(step, encStep, ruleName, scripts, notEncoded)
   }
 
-  def identifySteps(cl: ClauseProxy, identicalSteps: mutable.HashMap[Long, lpConstantTerm], sig:LpSig, encStep: lpClause): (Boolean, mutable.HashMap[Long, lpConstantTerm]) = {
-    var encodeStep = false
-    cl.annotation.parents foreach { parent =>
-      val encParent = clause2LP(parent.cl, Set.empty, sig.orig)._1
-      if (encParent == encStep) {
-        if (identicalSteps.contains(cl.id)) {
-          if (identicalSteps(cl.id) != nameStep(parent.id)) {
-            throw new Exception(s"step $cl.id ($encStep) is equivalent to two parents: ${cl.id}, ${parent.id} ")
-          }
-        }
-        if (identicalSteps.contains(parent.id)) {
-          // in this case we already have the parent as a key and want to map the new child to the parents parent
-          val exVal = identicalSteps(parent.id)
-          identicalSteps.update(cl.id, exVal)
-        } else {
-          // in this case we just want to link the child to the parent
-          val exVal = nameStep(parent.id)
-          identicalSteps.update(cl.id, exVal)
-        }
-      } else encodeStep = true
-    }
-    (encodeStep, identicalSteps)
-  }
-
   def identifySteps_new(cl: ClauseProxy, identicalSteps: mutable.HashMap[Long, QName],
                         encStep: NewLpDatastructures.lpClauseInst,
                         compareParent: ClauseProxy => Boolean = _ => true): (Boolean, mutable.HashMap[Long, QName]) = {
@@ -241,21 +217,6 @@ object LPoutput {
 
   final case class ParentInfo(clPr: ClauseProxy, lpName: lpTerm)
 
-  def extractParentInfoN(child: ClauseProxy,
-                         identicalSteps: Map[Long, lpConstantTerm],
-                         expectedParents: Int
-                        ): Either[String, Seq[ParentInfo]] = {
-    val parents = child.annotation.parents
-    if (parents.length != expectedParents)
-      Left(s"Lambdapi encoding error: expected $expectedParents parents, got ${parents.length} (child id ${child.id})")
-    else {
-      def nameOf(p: ClauseProxy): lpConstantTerm =
-        identicalSteps.getOrElse(p.id, nameStep(p.id))
-
-     Right(parents.map(p => ParentInfo(p, nameOf(p))))
-    }
-  }
-
   def extractParentInfoN_new(child: ClauseProxy,
                          identicalSteps: Map[Long, QName],
                          expectedParents: Int,
@@ -266,38 +227,6 @@ object LPoutput {
       Left(s"Lambdapi encoding error: expected $expectedParents parents, got ${parents.length} (child id ${child.id})")
     else {
       Right(parents.map(p => ParentInfo(p, legacyProofReference(proofReferences.resolve(p.id, identicalSteps)))))
-    }
-  }
-
-  def extractParentInfo2(child: ClauseProxy, identicalSteps: Map[Long, lpConstantTerm]): Either[String, (ParentInfo, ParentInfo)] = {
-    extractParentInfoN(child, identicalSteps, 2) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0, parent1)) => Right((parent0, parent1))
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
-    }
-  }
-
-  def extractParentInfo2_new(child: ClauseProxy, identicalSteps: Map[Long, QName], proofReferences: ProofReferences = ProofReferences()): Either[String, (ParentInfo, ParentInfo)] = {
-    extractParentInfoN_new(child, identicalSteps, 2, proofReferences) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0, parent1)) => Right((parent0, parent1))
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
-    }
-  }
-
-  def extractParentInfo1(child: ClauseProxy, identicalSteps: Map[Long, lpConstantTerm]): Either[String, ParentInfo] = {
-    extractParentInfoN(child, identicalSteps, 1) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0)) => Right(parent0)
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
-    }
-  }
-
-  def extractParentInfo1_new(child: ClauseProxy, identicalSteps: Map[Long, QName], proofReferences: ProofReferences = ProofReferences()): Either[String, ParentInfo] = {
-    extractParentInfoN_new(child, identicalSteps, 1, proofReferences) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0)) => Right(parent0)
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
     }
   }
 
@@ -1005,38 +934,10 @@ object LPoutput {
       // Instanciate with the empty clause or introduce an additional step in case of a flex-flex clause
       val emptyClause = NewLpDatastructures.lpClauseInst(Seq(),Seq()).asMl//lpClause(Seq(), Seq(lpOlBot))
       val lastStep: LpTerm[Level.Meta] = proofSteps.last match {
-        //case lpHave(name, `emptyClause`, _, _) => lpConstantTerm(name)
         case LpProofScript.Have(name,`emptyClause`,_) => LpTerm.Const(SymRef.LP(QName.local(name.value)))
-        case LpProofScript.Have(name, flexFlex0, _) =>
-          //throw new Exception(s"flex flex clause!")
-          // transformation of flex-flex to bot necessary todo
+        case LpProofScript.Have(_, flexFlex0, _) =>
           Out.lp_debug_info(s"Transformation of flex-flex literal to bot necessary...")
-          val proofFun = LpType.Arrow(flexFlex0,LpType.Prf(LogicConst.Bot))//lpMlFunctionType(Seq(flexFlex0, lpOlBot.prf))
-          val flexFlexStepName = "flexflex_to_bot"
           throw new Exception(s"flex flex clause!, ${flexFlex0}")
-          LpTerm.Const(SymRef.LP(QName.local(name.value)))
-          /*
-          val (appliedflexFlexStepName, appliedStepName) = flexFlex0 match {
-            case LpType.Pi(binders, body) =>
-              val appliedVars = binders.map(bind => bind.ty match {
-                case Some(LpType.El(olT)) => ND.Inst.lpWitness(olT)
-                case _ => throw new Exception(s"encountered clause bindings with illegal format")
-              }
-            case lpClause(vars, lits) =>
-              val appliedVars = vars.map(var0 => lpWitness(isTermVar(var0).ty))
-              (lpFunctionApp(lpConstantTerm(flexFlexStepName), appliedVars), (lpFunctionApp(lpConstantTerm(name), appliedVars)))
-            case _ => (lpConstantTerm(flexFlexStepName), lpConstantTerm(name))
-          }
-          //throw new Exception(s"vars are ${variablesToApply.map(_.pretty)}")
-          val proofHave = lpHave(flexFlexStepName, proofFun, lpProofScript(Seq(lpProofScriptAdmit())))
-          proofSteps = proofSteps :+ proofHave
-          lpFunctionApp(appliedflexFlexStepName, Seq(appliedStepName))
-
-
-         */
-
-
-
         case _ => throw new Exception(s"in the encoding, the last step had an unexptected tactic: ${proofSteps.last}")
       }
       //proofSteps = proofSteps :+ lpRefine(lpFunctionApp(lastStep, Seq.empty))

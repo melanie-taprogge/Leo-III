@@ -2,35 +2,18 @@ package leo.modules.output
 
 import leo.Out
 import leo.datastructures.Signature.Key
-import leo.datastructures.Term.{:::>, TypeLambda, ∙}
-import leo.datastructures.{Clause, Literal, Position, Signature, Subst, Term, Type}
+import leo.datastructures.{Clause, Literal, Signature, Subst, Type}
 import leo.modules.HOLSignature._
-import leo.modules.output.LPoutput.OldLpDatastructures.Encodings.{term2LP, type2LP}
+import leo.modules.output.LPoutput.OldLpDatastructures.Encodings.type2LP
 import leo.modules.output.LPoutput.LPoutput.abbreviationSignatureFile
 import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, Level, LpProofScript, LpSig, LpTerm, LpType, Name, OlMonoType, Prefix, QName, lpLiteralInst, lpTermBuilder, nAry}
-import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures.{PrettyConfig, lpAnd, lpChoice, lpConstantTerm, lpDeclaration, lpDefinition, lpElWitness, lpEq, lpFunctionApp, lpHave, lpImp, lpInEq, lpLambdaTerm, lpNot, lpOlBinder, lpOlBot, lpOlBoundTerm, lpOlConnective, lpOlConstantTerm, lpOlExists, lpOlForAll, lpOlFunctionApp, lpOlFunctionType, lpOlLambdaTerm, lpOlMonoQuantifiedTerm, lpOlPolyType, lpOlTerm, lpOlTop, lpOlTyVar, lpOlType, lpOlTypedBinaryConnective, lpOlTypedBinaryConnectiveTerm, lpOlTypedVar, lpOlUnappliedConnective, lpOlUnaryConnective, lpOlUnaryConnectiveTerm, lpOlUntypedBinaryConnective, lpOlUntypedBinaryConnectiveTerm, lpOlUntypedBinaryConnectiveTerm_multi, lpOlUntypedVar, lpOlUserDefinedPolyType, lpOlUserDefinedType, lpOlWildcard, lpOr, lpOtype, lpProofScript, lpProofScriptStep, lpRefine, lpReflexivity, lpRewritePattern, lpScheme, lpSet, lpSet2Schme, lpTerm, lpTypedVar, lpUntypedVar, lpWildcard}
+import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures.{lpAnd, lpChoice, lpConstantTerm, lpElWitness, lpEq, lpInEq, lpNot, lpOlBinder, lpOlBot, lpOlBoundTerm, lpOlConstantTerm, lpOlExists, lpOlForAll, lpOlFunctionApp, lpOlLambdaTerm, lpOlMonoQuantifiedTerm, lpOlTerm, lpOlTop, lpOlTyVar, lpOlType, lpOlTypedBinaryConnective, lpOlTypedBinaryConnectiveTerm, lpOlTypedVar, lpOlUnappliedConnective, lpOlUnaryConnective, lpOlUnaryConnectiveTerm, lpOlUntypedBinaryConnective, lpOlUntypedBinaryConnectiveTerm, lpOlUntypedBinaryConnectiveTerm_multi, lpOlUntypedVar, lpOlWildcard, lpOr, lpOtype, lpRewritePattern, lpScheme, lpSet, lpSet2Schme, lpTerm, lpTypedVar, lpUntypedVar, lpWildcard}
 
 package object LPoutput {
 
   ////////////////////////////////////////////////////////////////
   ////////// Name Generation
   ////////////////////////////////////////////////////////////////
-  def nameHypothesis(usedH: Int): lpConstantTerm = {
-    lpConstantTerm(s"h${usedH + 1}")
-  }
-
-  def nameBottom(usedB: Int): lpOlConstantTerm = {
-    lpOlConstantTerm(s"b${usedB + 1}")
-  }
-
-  def nameX(usedX: Int): lpOlConstantTerm = {
-    lpOlConstantTerm(s"x${usedX + 1}")
-  }
-
-  def nameType(usedT: Int): lpOlPolyType = {
-    lpOlUserDefinedPolyType(s"t${usedT + 1}")
-  }
-
   def nameStep(number: Long): lpConstantTerm = {
     lpConstantTerm(s"step${number}")
   }
@@ -263,11 +246,6 @@ package object LPoutput {
     }
   }
 
-  def applyAnyStep(listOfTacitcs: lpOlTerm) = {
-    // todo: figure out where this sould actually be
-    lpOlFunctionApp(lpOlConstantTerm("applyAny"), Seq(Left(listOfTacitcs)))
-  }
-
   def liftVarsToMeta(vars:  Seq[Either[lpOlTypedVar, lpOlTyVar]]): Seq[lpTypedVar]={
     vars.map(liftVarsToMeta((_)))
   }
@@ -277,14 +255,6 @@ package object LPoutput {
       case Right(termVar) => termVar.asMlVar
     }
   }
-
-  def isTermVar(var0: Either[lpOlTypedVar, lpOlTyVar]): lpOlTypedVar = {
-    var0 match {
-      case Left(termVar) => termVar
-      case Right(tyVar) => throw new Exception(s"need a term variable but found a type variable")
-    }
-  }
-
 
   def clauseRuleQuantification(parent: Clause, bVarMap: Map[Int, String], sig: Signature): (Seq[lpTypedVar], Seq[lpUntypedVar]) = {
     //throw new Exception("CHANGE clauseRuleQuantification")
@@ -305,21 +275,6 @@ package object LPoutput {
     val indicesOfOccurrence: IndexedSeq[Int] = parent.lits.indices.filter(index => parent.lits(index) == lit)
     if (indicesOfOccurrence.length == 0) throw new Exception(s"literal to transform not found in clause when attempfing to generate lp encoding")
     else indicesOfOccurrence
-  }
-
-  def generateWrapperPattern(litIndex:Int, clauseLen:Int, polarity:Boolean, lhs:Option[Boolean], eqType:Option[lpOlType], patternTerm:lpOlTerm):lpOlUntypedBinaryConnectiveTerm_multi={
-    Out.lp_debug_info(s"lit indices: $litIndex, clause length: $clauseLen")
-    val literal = {
-      if (! lhs.isDefined) patternTerm
-      else if (lhs.get) {
-        assert(eqType.isDefined, "Error in Lambdapi encoidng when generating a pattern: Missing type of an euqational literal")
-        lpOlTypedBinaryConnectiveTerm(lpEq,eqType.get,patternTerm,lpOlWildcard)
-      } else {
-        assert(eqType.isDefined, "Error in Lambdapi encoidng when generating a pattern: Missing type of an euqational literal")
-        lpOlTypedBinaryConnectiveTerm(lpEq, eqType.get, lpOlWildcard, patternTerm)
-      }
-    }
-    generateClausePattern(Seq(litIndex),clauseLen, polarity, literal)
   }
 
   def generateClausePattern(termPosSeq:Seq[Int],clauseLen:Int, polarity:Boolean = true, patternTerm:lpOlTerm = lpOlUntypedVar(lpOlConstantTerm("x"))): lpOlUntypedBinaryConnectiveTerm_multi ={
@@ -362,61 +317,6 @@ package object LPoutput {
         else Some(lpRewritePattern(clausePattern, patternVar))
     }
   }
-
-  def acessSubterm(t: Term, position: Seq[Int], sig: Signature, patternVar: lpOlUntypedVar = lpOlUntypedVar(lpConstantTerm("x"))): (lpOlTerm, Term) = {
-    // generate a pattern
-    // todo: rahter than using this function, use leoPosition2LpPattern and rely on the leo encodings of positions for a unified approach
-
-    // if the length of position is 1, we arrived at the last step and want to provide a proof
-    if (position.length == 0) (patternVar, t)
-
-    else {
-      val currentPosition = position.head
-      t match {
-        case tl ||| tr =>
-          if (currentPosition == 1) {
-            val (intermediatePattern, intermediateTerm) = acessSubterm(tr, position.tail, sig, patternVar)
-            (lpOlUntypedBinaryConnectiveTerm(lpOr, intermediatePattern, lpOlWildcard), intermediateTerm)
-          }
-          else if (currentPosition == 2) {
-            val (intermediatePattern, intermediateTerm) = acessSubterm(tl, position.tail, sig, patternVar)
-            (lpOlUntypedBinaryConnectiveTerm(lpOr, lpOlWildcard, intermediatePattern), intermediateTerm)
-          }
-          else throw new Exception(s"invalid position $currentPosition vor connective ${lpOr.pretty}")
-        case Not(t2) =>
-          if (currentPosition == 1) {
-            val (intermediatePattern, intermediateTerm) = acessSubterm(t2, position.tail, sig, patternVar)
-            (lpOlUnaryConnectiveTerm(lpNot, intermediatePattern), intermediateTerm)
-          }
-          else throw new Exception(s"invalid position $currentPosition vor connective ${lpOr.pretty}")
-        case tl === tr =>
-          val ty = type2LP(tl.ty, sig)
-          if (currentPosition == 1) {
-            val (intermediatePattern, intermediateTerm) = acessSubterm(tr, position.tail, sig, patternVar)
-            (lpOlTypedBinaryConnectiveTerm(lpEq, ty, intermediatePattern, lpOlWildcard), intermediateTerm)
-          }
-          else if (currentPosition == 2) {
-            val (intermediatePattern, intermediateTerm) = acessSubterm(tl, position.tail, sig, patternVar)
-            (lpOlTypedBinaryConnectiveTerm(lpEq, ty, lpOlWildcard, intermediatePattern), intermediateTerm)
-          }
-          else throw new Exception(s"invalid position $currentPosition for connective ${lpOr.pretty}")
-        //case f ∙ args =>
-          //val (intermediatePattern, intermediateTerm) = acessSubterm(args(currentPosition +1), position.tail, sig, patternVar)
-          //throw new Exception(s"this is an application to ${f.pretty}")
-
-        case _ => throw new Exception(s"connective ${t.pretty} not encoded?")
-      }
-    }
-  }
-  def findRWTerm(rwMap:Map[lpOlTerm, lpOlTerm], searchIn:lpOlTerm, patternVar: lpOlUntypedVar = lpOlUntypedVar(lpConstantTerm("x"))): (lpRewritePattern, lpOlTerm) = {
-    val (patternTerm, rewrittenTerm,counter, rwUnderBinder) = findRWTerm0(rwMap,searchIn, false, patternVar,0)
-    if (counter != 1) throw new Exception(s"when trying to locate ${rwMap.keySet.map(_.pretty)} in ${searchIn.pretty}, ${counter} occurrences were found")
-    val rewritePattern = lpRewritePattern(patternTerm,patternVar)
-    (rewritePattern,rewrittenTerm)
-  }
-
-  // todo: implement type substitution
-  //def lpTySubst(tyRwMap:Map[lpOlTerm,lpOlType],)
 
   def findRWTerm0(termRwMap:Map[lpOlTerm, lpOlTerm], searchIn:lpOlTerm, rwUnderBinder:Boolean = false, patternVar: lpOlUntypedVar = lpOlUntypedVar(lpConstantTerm("x")), currentX:Int = 0): (lpOlTerm, lpOlTerm, Int, Boolean) = {
     // todo: introduce type rw as well
@@ -508,112 +408,6 @@ package object LPoutput {
       case _ => throw new Exception(s"encountered unexptcted term $searchIn when trying to find terms ${termRwMap.keySet.map(_.pretty)} in ${searchIn.pretty}")
     }
     }
-  }
-
-
-  def leoPosition2LpPattern (t:Term, p:Position, sig:Signature, patternVar: lpOlUntypedVar = lpOlUntypedVar(lpConstantTerm("x"))) : (lpOlTerm, Term, Option[String]) ={
-
-    Out.lp_debug_info(s"posVector: ${p.pretty} (term: ${t.pretty})")
-    val underBinderError = Some("Rewriting under binders not possible")
-
-    // todo: do i need to also output the term or does it not matter in my use-cases?
-    if (p.seq.length == 0) (patternVar, t, None)
-
-    else {
-      val currentPosition = p.posHead
-      t match {
-        case tl ||| tr =>
-          if (currentPosition == 0) throw new Exception(s"when generating a rewrite pattern for Lambdapi, encountered position $currentPosition indicating ${lpOr.pretty}")
-          else if (currentPosition == 1) {
-          val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(tl, p.tail, sig, patternVar)
-          (lpOlUntypedBinaryConnectiveTerm (lpOr, intermediatePattern, lpOlWildcard), intermediateTerm, cantEncode)}
-          else if (currentPosition == 2) {
-          val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(tr, p.tail, sig, patternVar)
-          (lpOlUntypedBinaryConnectiveTerm (lpOr, lpOlWildcard, intermediatePattern), intermediateTerm, cantEncode)}
-          else throw new Exception (s"invalid position $currentPosition for connective ${lpOr.pretty}")
-
-        case lt & rt =>
-          if (currentPosition == 0) throw new Exception(s"when generating a rewrite pattern for Lambdapi, encountered position $currentPosition indicating ${lpAnd.pretty}")
-          else if (currentPosition == 1) {
-            val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(lt, p.tail, sig, patternVar)
-            (lpOlUntypedBinaryConnectiveTerm(lpAnd, intermediatePattern, lpOlWildcard), intermediateTerm, cantEncode)
-          }
-          else if (currentPosition == 2) {
-            val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(rt, p.tail, sig, patternVar)
-            (lpOlUntypedBinaryConnectiveTerm(lpAnd, lpOlWildcard, intermediatePattern), intermediateTerm, cantEncode)
-          }
-          else throw new Exception(s"invalid position $currentPosition for connective ${lpAnd.pretty}")
-
-        case Impl(lt, rt) =>
-          if (currentPosition == 0) throw new Exception(s"when generating a rewrite pattern for Lambdapi, encountered position $currentPosition indicating ${lpImp.pretty}")
-          else if (currentPosition == 1) {
-            val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(lt, p.tail, sig, patternVar)
-            (lpOlUntypedBinaryConnectiveTerm(lpImp, intermediatePattern, lpOlWildcard), intermediateTerm, cantEncode)
-          }
-          else if (currentPosition == 2) {
-            val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(rt, p.tail, sig, patternVar)
-            (lpOlUntypedBinaryConnectiveTerm(lpImp, lpOlWildcard, intermediatePattern), intermediateTerm, cantEncode)
-          }
-          else throw new Exception(s"invalid position $currentPosition for connective ${lpImp.pretty}")
-
-        case tl === tr =>
-          val encTy = type2LP(tl.ty,sig)
-            if (currentPosition == 2) {
-              val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(tl, p.tail, sig, patternVar)
-              (lpOlTypedBinaryConnectiveTerm(lpEq,encTy, intermediatePattern, lpOlWildcard), intermediateTerm, cantEncode)
-            }
-            else if (currentPosition == 3) {
-              val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(tr, p.tail, sig, patternVar)
-              (lpOlTypedBinaryConnectiveTerm(lpEq,encTy, lpOlWildcard, intermediatePattern), intermediateTerm, cantEncode)
-            }
-            else throw new Exception(s"invalid position $currentPosition for connective ${lpEq.pretty}")
-
-        case tl !=== tr =>
-            val encTy = type2LP(tl.ty, sig)
-            if (currentPosition == 2) {
-              val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(tl, p.tail, sig, patternVar)
-              (lpOlUnaryConnectiveTerm(lpNot,lpOlTypedBinaryConnectiveTerm(lpEq, encTy, intermediatePattern, lpOlWildcard)), intermediateTerm, cantEncode)
-            }
-            else if (currentPosition == 3) {
-              val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(tr, p.tail, sig, patternVar)
-              (lpOlUnaryConnectiveTerm(lpNot,lpOlTypedBinaryConnectiveTerm(lpEq, encTy, lpOlWildcard, intermediatePattern)), intermediateTerm, cantEncode)
-            }
-            else throw new Exception(s"invalid position $currentPosition for connective ${lpNot.pretty} ${lpEq.pretty}")
-
-        case Not(t) =>
-          if (currentPosition == 0) throw new Exception(s"when generating a rewrite pattern for Lambdapi, encountered position $currentPosition indicating ${lpNot.pretty}")
-          else if (currentPosition == 1) {
-            val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(t, p.tail, sig, patternVar)
-            (lpOlUnaryConnectiveTerm(lpNot, intermediatePattern), intermediateTerm, cantEncode)
-          } else throw new Exception (s"invalid position $currentPosition for connective ${lpNot.pretty}")
-
-        case _ :::> _  => (lpOlWildcard, t, underBinderError)
-        case Forall(_) => (lpOlWildcard, t, underBinderError)
-        case Exists(_) => (lpOlWildcard, t, underBinderError)
-        case TyForall(_) => (lpOlWildcard, t, underBinderError)
-        case TypeLambda(_) => (lpOlWildcard, t, underBinderError)
-
-        case f ∙ args =>
-          val wildcardSeq = Seq.fill(args.length)(Left(lpOlWildcard))
-          if (currentPosition == 0) {
-            val (intermediatePattern, intermediateTerm, cantEncode) = leoPosition2LpPattern(f, p.tail, sig, patternVar)
-            (lpOlFunctionApp(intermediatePattern,wildcardSeq),intermediateTerm,cantEncode)
-          } else {
-            assert(currentPosition <= (args.length + 1), s"Error generating Lambdpai Pattern: Found position $currentPosition out of bounds")
-            val (newArgs, newTerm, cantEncode) =
-              args(currentPosition - 1) match {
-                case Left(lTerm) =>
-                  val (intermediatePattern, intermediateTerm,cantEncode0) = leoPosition2LpPattern(lTerm, p.tail, sig, patternVar)
-                  (wildcardSeq.updated(currentPosition -1,Left(intermediatePattern)),intermediateTerm,cantEncode0)
-                case Right(rType) =>
-                  val encType = type2LP(rType,sig)
-                  throw new Exception(s"Error generating Lambdpai Pattern: Patterns in types not encoded yet (trying to generate pattern in ${encType.pretty} (${rType.pretty}) with ${p.tail})")
-              }
-            (lpOlFunctionApp(lpOlWildcard,newArgs),newTerm,cantEncode)
-          }
-      case _ => throw new Exception (s"generating pattern for LP but ${t.pretty} not encodedable?")
-      }
-      }
   }
 
 //todo: in order to implmement this I need proper type substitution implementation
@@ -776,61 +570,6 @@ package object LPoutput {
   }
   }
 
-  def doubleIndexList[A](xs: Seq[A]): Seq[Int] = {
-    // generate an index list where identical elements have identical indices
-    val (_, _, rev) = xs.foldLeft((Map.empty[A, Int], 0, List.empty[Int])) {
-      case ((m, next, acc), x) =>
-        m.get(x) match {
-          case Some(id) =>
-            (m, next, id :: acc)
-          case None =>
-            (m + (x -> next), next + 1, next :: acc)
-        }
-    }
-    rev.reverse
-  }
-
-  /*
-  def wholeHaveRewriteStep(rewriteSteps: Seq[lpProofScriptStep], nameStep: String, nameSubStep: String, before: lpOlTerm, sourceBefore: lpTerm, after: lpOlTerm): lpHave = {
-    //todo: use this in my simplification steps?
-
-    // In many cases, we want to generate Sub-Steps for rewritings in proofs that first prove the equality of Term A and B (when for instance B is a simplified version of A)
-    // And then prove B given A. This function generates such steps.
-
-    // 1. Proof equality
-    val equalityToProve = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype, after, before)
-    val withAddedReflexivity = lpProofScript(rewriteSteps :+ lpReflexivity())
-    val subStep = lpHave(nameSubStep, equalityToProve.prf, withAddedReflexivity)
-
-    // 2. Proof the "after" given the equality
-    //val stepProof = lpProofScript(Seq(subStep,lpRefine(lpFunctionApp(lpConstantTerm(nameSubStep),Seq(lpUseful.Identity,sourceBefore)))))
-    //val stepProof = lpProofScript(Seq(subStep,lpRefine(lpUseful.applyToEqualityTerm(lpOtype,after,before,lpOlConstantTerm(nameSubStep),lpOlLambdaTerm(Seq(lpOlTypedVar(lpOlConstantTerm("x"),lpOtype)),lpOlConstantTerm("x")),Some(sourceBefore)))))
-    val stepProof = lpProofScript(Seq(subStep, lpRefine(NaturalDeductionRules.eqDef().instanciate(lpOtype.lift2Poly, after, before, Some(lpOlConstantTerm(nameSubStep)), Some(lpOlLambdaTerm(Seq(lpOlTypedTermVar(lpOlConstantTerm("x"), lpOtype)), lpOlConstantTerm("x"))), Some(sourceBefore)))))
-
-    // the whole Have step:
-    lpHave(nameStep, after.prf, stepProof)
-  }
-
-   */
-
-  final def clauseImplicitsToTPTPQuantifierList_map(implicitlyQuantified: Seq[(Int, Type)])(sig: Signature): Map[Int, String] = {
-    // shoretened version to only consruct the map
-    //todo either incorporate somewhere or make it a proper function
-    val count = implicitlyQuantified.size
-    var resultBindingMap: Map[Int, String] = Map()
-
-    var curImplicitlyQuantified = implicitlyQuantified
-    var i = 0
-    while (i < count) {
-      val (scope, _) = curImplicitlyQuantified.head
-      curImplicitlyQuantified = curImplicitlyQuantified.tail
-      val name = intToName(count - i - 1)
-      resultBindingMap = resultBindingMap + (scope -> name)
-      i = i + 1
-    }
-    resultBindingMap
-  }
-
   /** Shift term and type variable indices past those of the enclosing clauses.
     * Each namespace has its own offset: the returned clauses can share a proof
     * context without identifying parameters that belong to different clauses.
@@ -844,51 +583,4 @@ package object LPoutput {
     }
     clauses.map(_.substitute(Subst.shift(termOffset), Subst.shift(typeOffset)))
   }
-
-  def shiftClause (cls: Seq[Clause]) = {
-    // check if ther are gaps in the variable identifiers and if so, close them
-    // check for "holes" in the variable-numbers
-    val allVars = cls.flatMap(cl => cl.lits.flatMap(l => l.fv)).distinct
-    val fvs = allVars.map(_._1).distinct.sortWith { case (a, b) => a > b }
-
-    //val prefvs = newLits.flatMap(_.fv).distinct
-    //val fvs = prefvs.map(_._1).distinct.sortWith { case (a, b) => a > b }
-    //val tyFVs = lits.flatMap(_.tyFV).distinct.sortWith { case (a, b) => a > b }
-    Out.lp_debug_info(s"fvs: $fvs")
-    val derivedClauses: Seq[Clause] = if (fvs.nonEmpty && fvs.size != fvs.head) {
-      Out.lp_debug_info(s"FV Optimization : \t${fvs.mkString(",")}")
-      // gaps in fvs
-      val newFvs = Seq.range(fvs.size, 0, -1)
-      val subst = Subst.fromShiftingSeq(fvs.zip(newFvs))
-      Out.finest(s"New: \t${newFvs.mkString("-")} ... subst: ${subst.pretty}")
-      cls.map(cl => Clause(cl.lits.map(l => l.applyRenamingSubstitution(subst))))
-    } else cls
-  }
-
-  def extendBvarMap(bV: Map[Int, String], extBy: Int): Map[Int, String] = {
-    // ensure that the current map is formed as expected
-    val startK = bV.size
-    assert(bV.keySet == (1 to startK).toSet, s"Error in LP encoding: Trying to extend bVars map, but current map is mal-formed (Key set: ${bV.keySet}, expected ${(1 to startK).toSet})")
-    if (extBy == 0) return bV
-
-    val used = bV.values.toSet
-
-    // find fresh candidate names produced by intToName, skipping those already used
-    val freshNames = Iterator.from(startK).map(intToName).filterNot(used.contains).take(extBy).toVector
-    val newBindings = freshNames.zipWithIndex.map { case (nm, i) => (startK + 1 + i) -> nm }
-
-    bV ++ newBindings
-  }
-
-  //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  ////////////////////////// USEFUL TERMS //////////////////////////////////////////////////////////////////////////////////////////
-  //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-  object Identity extends lpTerm {
-    val x1 = lpUntypedVar(lpConstantTerm("x"))
-    val definition = lpLambdaTerm(Seq(x1), x1)
-
-    override def pretty (implicit prefix : PrettyConfig) : String = definition.pretty
-  }
-
 }

@@ -5,7 +5,6 @@ import leo.modules.output.LPoutput.LpLibs.EqRules.AsTerms.eqImp
 import leo.modules.output.LPoutput.LpLibs.EqRules.AsTerms.{lpSimp_eqBot, lpSimp_eqTop}
 import leo.modules.output.LPoutput.LpLibs.LeoTactics.EvalApp.removeBot
 import leo.modules.output.LPoutput.LpLibs.MetaTheorems.Inst.deleteBots
-import leo.modules.output.LPoutput.LpLibs.ND.Terms.eqSym
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Assume, Eval, Have, Refine, Rewrite, Side, Simplify, Try}
 import leo.modules.output.LPoutput.NewLpDatastructures.LpTerm.{Const, Obj}
@@ -15,13 +14,6 @@ import leo.modules.output.LPoutput.NewLpDatastructures.lpEncSig.depTyConStr
 
 
 object AssumeStep {
-  def extractVarNames(encChild: lpClauseInst): Seq[Name] = {
-    encChild.vars.map {
-      case Left(olVar) => olVar.name
-      case Right(_) => throw new Exception(s"Error in Lambdapi Encoding: Encountered unexpected TyVar, Poymorphism not yet encoded")
-    }
-  }
-
   def encAssumeStep(varNames: Seq[Name]): (Seq[LpProofScript]) = {
     if (varNames.nonEmpty) {
       (Seq(Assume(varNames)))
@@ -147,29 +139,6 @@ object EqualityProofSteps {
     )
 
     RewriteRuleEqualityProof(haveTransformStep, ProofTermUtil.proofName(stepName), rwRhs)
-  }
-
-  /**
-    * Prove the reverse of an equational rewrite-rule parent using equality
-    * symmetry. The returned RHS is the original right-hand side of the
-    * unflipped equality, i.e. the target used by the later rewrite simulation.
-    */
-  def proveFlippedEquality(stepName: Name,
-                           lhs: LpTerm[Level.Obj],
-                           rhs: LpTerm[Level.Obj],
-                           eqType: OlMonoType,
-                           sourceProof: LpTerm[Level.Obj]): RewriteRuleEqualityProof = {
-    val transformedRewriteEq = LogicConst.Eq(eqType, rhs, lhs)
-    val haveTransformStep = Have(
-      stepName,
-      Prf(transformedRewriteEq),
-      Seq(
-        Left(Rewrite(None, eqSym[Level.Meta])),
-        Left(Refine(Obj(sourceProof)))
-      )
-    )
-
-    RewriteRuleEqualityProof(haveTransformStep, ProofTermUtil.proofName(stepName), rhs)
   }
 
   /**

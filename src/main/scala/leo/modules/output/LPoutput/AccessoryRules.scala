@@ -3,7 +3,6 @@ package leo.modules.output.LPoutput
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 import leo.modules.output.LPoutput.SimplificationEncoding._
 import leo.Out
-import leo.modules.output.LPoutput.lpInferenceRuleEncoding.metaPermutation
 
 /**
   * Representations of the accessory rules
@@ -60,15 +59,6 @@ object AccessoryRules {
       case lpOlTypedBinaryConnectiveTerm(`lpEq`, ty, lhs, rhs) => (Some(lhs), Some(rhs), Some(ty), true, true)
       case _ => (Some(lit0), None, None, true, false)
     }
-  }
-  def isFlippedVersion(lit0: lpOlTerm, lit1: lpOlTerm, litCount: Int, clauseLen: Int): (Option[lpRewrite]) = {
-    val (lhs0, rhs0, ty0, pol0, eq0) = extractSides(lit0)
-    val (lhs1, rhs1, _, pol1, eq1) = extractSides(lit1)
-    if ((eq0 == eq1) && (pol0 == pol1) && (rhs0 == lhs1) && (lhs0 == rhs1)) {
-      val rewriteStep = flipStep(litCount,clauseLen,pol0)
-      Some(rewriteStep)
-    }
-    else None
   }
 
   // todo: restructure to use lpLiterl as input
@@ -330,19 +320,4 @@ object AccessoryRules {
       else lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, T0, y0, x0))
     }
   }
-
-  ////////////////////////////////////////////////////////////////
-  ////////// Literal level transformations
-  ////////////////////////////////////////////////////////////////
-
-
-  def containsLpLits(literals0: Seq[lpOlTerm], literals1: Seq[lpOlTerm]):Boolean = {
-    literals0.forall(literals1.contains)
-  }
-
-  def permutationStepSkript(literals0: Seq[lpOlTerm], literals1: Seq[lpOlTerm],before:lpTerm)={
-    val permutation = literals0.map(item => literals1.indexOf(item))
-    metaPermutation.instanciate(permutation,literals0,before)
-  }
-
 }

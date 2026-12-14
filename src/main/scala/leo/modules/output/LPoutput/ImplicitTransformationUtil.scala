@@ -7,7 +7,7 @@ import leo.modules.output.LPoutput.LpLibs.EqRules._
 import leo.modules.output.LPoutput.LpLibs.ND.Terms.eqSym
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Rewrite, Side}
-import leo.modules.output.LPoutput.NewLpDatastructures.{HolBaseTypes, Level, LogicConst, LpTerm, lpLiteralInst}
+import leo.modules.output.LPoutput.NewLpDatastructures.{Level, LpTerm, lpLiteralInst}
 
 object ImplicitTransformationUtil {
 
@@ -81,50 +81,6 @@ object ImplicitTransformationUtil {
         }
       })
     } else Some(lits)
-  }
-
-  /**
-    * Reconstruct the equational literals that existed immediately before
-    * `Literal.mkOrdered` normalized the result of a rewrite step.
-    */
-  def reconstructBeforeLiteralNormalisation(lits: Seq[lpLiteralInst],
-                                             transformations: LiteralTransformation): Either[String, Vector[lpLiteralInst]] = {
-    def at(index: Int): Either[String, lpLiteralInst] =
-      if (lits.isDefinedAt(index)) Right(lits(index))
-      else Left(s"literal transformation index $index is outside a clause of length ${lits.length}")
-
-    val afterNormalisation = transformations.normalizedEq.foldLeft[Either[String, Vector[lpLiteralInst]]](Right(lits.toVector)) {
-      case (left @ Left(_), _) => left
-      case (Right(current), (index, mode)) =>
-        at(index).flatMap { normalizedLit =>
-          normalizedLit.unsignedTerm.toRight(s"negative literal does not have the expected encoded negation: ${normalizedLit.term}").flatMap { body =>
-            def booleanEquality(lhs: LpTerm[Level.Obj],
-                                rhs: LpTerm[Level.Obj],
-                                polarity: Boolean): lpLiteralInst =
-              lpLiteralInst.equality(HolBaseTypes.O, lhs, rhs, polarity)
-
-            mode match {
-              case LitNorm.TopL => Right(current.updated(index, booleanEquality(LogicConst.Top, body, normalizedLit.polarity)))
-              case LitNorm.TopR => Right(current.updated(index, booleanEquality(body, LogicConst.Top, normalizedLit.polarity)))
-              case LitNorm.BotL if !normalizedLit.polarity => Right(current.updated(index, booleanEquality(LogicConst.Bot, body, polarity = true)))
-              case LitNorm.BotR if !normalizedLit.polarity => Right(current.updated(index, booleanEquality(body, LogicConst.Bot, polarity = true)))
-              case LitNorm.NegBotL if normalizedLit.polarity => Right(current.updated(index, booleanEquality(LogicConst.Bot, body, polarity = false)))
-              case LitNorm.NegBotR if normalizedLit.polarity => Right(current.updated(index, booleanEquality(body, LogicConst.Bot, polarity = false)))
-              case _ => Left(s"literal $index has polarity ${normalizedLit.polarity}, incompatible with normalization mode $mode")
-            }
-          }
-        }
-    }
-
-    afterNormalisation.flatMap { current =>
-      transformations.flippedLits.foldLeft[Either[String, Vector[lpLiteralInst]]](Right(current)) {
-        case (left @ Left(_), _) => left
-        case (Right(acc), index) =>
-          if (!acc.isDefinedAt(index)) Left(s"literal flip index $index is outside a clause of length ${acc.length}")
-          else if (!acc(index).eq) Left(s"literal $index was recorded as flipped but is not equational")
-          else Right(acc.updated(index, acc(index).flipIfEq))
-      }
-    }
   }
 
   /**
