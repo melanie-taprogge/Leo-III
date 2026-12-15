@@ -21,7 +21,8 @@ object ParamodulationEncoding {
                                     intoProof: LpTerm[Level.Obj],
                                     childIntoIndex: Int,
                                     targetPattern: RewritePattern,
-                                    equationalConstraint: lpLiteralInst) {
+                                    equationalConstraint: lpLiteralInst,
+                                    constraintDirection: Side) {
     def withLiteral: lpLiteralInst = withLits(info.withIndex)
     def intoLiteral: lpLiteralInst = intoLits(info.intoIndex)
     def constraint: lpLiteralInst = encChild.lits.last
@@ -187,6 +188,7 @@ object ParamodulationEncoding {
       _ <- validatePositionBoundary(selectedSide, info.intoPosition)
       constraint <- reconstructConstraint(info, child.cl.lits.last, encChild.lits.last,
         sharedVars, typeVars, sig)
+      (equationalConstraint, constraintDirection) = constraint
       position <- PatternBuilder.leoPosition2LpPattern(selectedSide, info.intoPosition, typeVars = typeVars)
     } yield {
       // Native indices refer to the parent term structure. The surrounding
@@ -207,7 +209,8 @@ object ParamodulationEncoding {
         sharedVars, parentProofs.head, typeSubst = info.origTypeSubst, typeContext = Some(typeVars))
       val intoProof = SubstitutionEncoding.instantiateClauseProof(shiftedInto, child.cl,
         sharedVars, parentProofs(1), typeSubst = info.origTypeSubst, typeContext = Some(typeVars))
-      Context(info, encChild, withLits, intoLits, withProof, intoProof, childIntoIndex, target, constraint)
+      Context(info, encChild, withLits, intoLits, withProof, intoProof, childIntoIndex, target,
+        equationalConstraint, constraintDirection)
     }
   }
 
@@ -221,25 +224,28 @@ object ParamodulationEncoding {
                                       encoded: lpLiteralInst,
                                       sharedVars: Map[Int, String],
                                       typeVars: TypeVariableContext,
-                                      sig: LpSig): Either[String, lpLiteralInst] = {
+                                      sig: LpSig): Either[String, (lpLiteralInst, Side)] = {
+    val source = Literal.selectSide(info.withClause.lits(info.withIndex), info.withSide).etaExpand
+    val target = info.intoSubterm.etaExpand
+    if (source.ty != target.ty)
+      return Left("PARA: recorded unification operands have different types")
     if (encoded.eq) {
+      // Compare native terms before LP translation can assign different binder names.
       if (encoded.polarity) Left("PARA: equational unification literal should be negated")
-      else Right(encoded) // Preserve the producer's existing equality orientation.
+      else if (recorded.left == source && recorded.right == target) Right((encoded, Side.Right))
+      else if (recorded.left == target && recorded.right == source) Right((encoded, Side.Left))
+      else Left("PARA: unification constraint does not match the recorded operands")
     } else {
-      val source = Literal.selectSide(info.withClause.lits(info.withIndex), info.withSide).etaExpand
-      val target = info.intoSubterm.etaExpand
-      if (source.ty != target.ty)
-        return Left("PARA: recorded unification operands have different types")
       // Repeat the producer's literal construction only to validate the recorded
       // child. Encoding that result would lose the equality again at top/bottom.
       val expected = Literal.mkNegOrdered(source, target)(sig.orig)._1
       if (expected.left != recorded.left || expected.right != recorded.right ||
         expected.polarity != recorded.polarity || expected.equational != recorded.equational)
         Left("PARA: normalized unification constraint does not match the recorded operands")
-      else Right(lpLiteralInst.equality(TypeEncoding.type2LP(source.ty, typeVars),
+      else Right((lpLiteralInst.equality(TypeEncoding.type2LP(source.ty, typeVars),
         TermEncoding.term2LP(source, sharedVars, replaceUnknownVars = true, typeVars = typeVars),
         TermEncoding.term2LP(target, sharedVars, replaceUnknownVars = true, typeVars = typeVars),
-        polarity = false))
+        polarity = false), Side.Right))
     }
   }
 
@@ -394,16 +400,10 @@ object ParamodulationEncoding {
   }
 
   private def encodeRewriteWithConstraint(context: Context, steps: ParamodulationSteps): Unit = {
-    val withLiteral = lpLiteralInst.equationalForm(steps.withLits(context.info.withIndex), true).toOption.get
-    val rewriteTarget = if (context.info.withSide == Literal.leftSide) withLiteral.lhs else withLiteral.rhs
-    val constraintLeft = context.positiveConstraint match {
-      case LogicConst.Eq(_, lhs, _) => lhs
-      case _ => throw new IllegalStateException("PARA: prepared constraint is not an equality")
-    }
     steps.rewriteScripts ++= Vector(
       Comment("Rewrite parent with unification constraint"),
       Rewrite(Some(context.targetPattern), Obj(proofName("uniConsEq")),
-        if (rewriteTarget != constraintLeft) Side.Left else Side.Right)
+        context.constraintDirection)
     )
   }
 
