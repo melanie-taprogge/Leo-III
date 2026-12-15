@@ -184,18 +184,18 @@ object ClausificationEncoding {
     val parents = step.annotation.parents
     if ((step.annotation.fromRule != FullCNF && step.annotation.fromRule != RenameCNF) ||
         parents.size != 1 || parentProofs.size != 1)
-      return Left(s"CNF step ${step.id}: expected a FullCNF or RenameCNF segment with one parent and one resolved proof")
+      return Left(s"expected a FullCNF or RenameCNF segment with one parent and one resolved proof")
 
     val info = step.furtherInfo.cnfInfo
 
     // checks ensuring that step can be encoded
     if (info.renameHappend)
-      return Left(s"CNF step ${step.id}: formula renaming is not encoded")
+      return Left(s"formula renaming is not encoded")
     val moves = info.addInfoQuants.collect { case move: GeneralizationStep => move }
     if (moves.size != info.addInfoQuants.size)
-      return Left(s"CNF step ${step.id}: residual segment contains a non-generalization quantifier record")
+      return Left(s"residual segment contains a non-generalization quantifier record")
     if (moves.exists(_.occurrence.isEmpty))
-      return Left(s"CNF step ${step.id}: missing generalization occurrence metadata")
+      return Left(s"missing generalization occurrence metadata")
 
     // Flatten before/after pairs in source order. Their literal indices refer
     // to these reconstructed clauses, not to the original parent's literals.
@@ -208,26 +208,26 @@ object ClausificationEncoding {
 
     // further checks
     if (variables.exists(_._2.isPolyType))
-      return Left(s"CNF step ${step.id}: scheme-valued generalized variables are not encoded")
+      return Left(s"scheme-valued generalized variables are not encoded")
     if (variables.exists(_._1 <= 0) || variables.map(_._1).distinct.size != variables.size)
-      return Left(s"CNF step ${step.id}: expected distinct positive generalized-variable identifiers")
+      return Left(s"expected distinct positive generalized-variable identifiers")
     if (openedTypes.exists(_ <= 0) || openedTypes.distinct.size != openedTypes.size)
-      return Left(s"CNF step ${step.id}: expected distinct positive generalized-type identifiers")
+      return Left(s"expected distinct positive generalized-type identifiers")
     val allVariables = clauses.flatMap(_.implicitlyBound) ++ variables
     if (allVariables.groupBy(_._1).exists { case (_, entries) => entries.map(_._2).distinct.size != 1 })
-      return Left(s"CNF step ${step.id}: inconsistent types for a shared clause variable")
+      return Left(s"inconsistent types for a shared clause variable")
     if (occurrences.exists { occurrence =>
       val position = occurrence.position
       !position.cl.lits.isDefinedAt(position.litIdx) ||
         (!position.cl.lits(position.litIdx).equational && position.side == Literal.rightSide)
     })
-      return Left(s"CNF step ${step.id}: generalization position does not address a literal side of its before-clause")
+      return Left(s"generalization position does not address a literal side of its before-clause")
     if (moves.zip(occurrences).exists {
       case (move: MoveQuantStep, occurrence) =>
         occurrence.position.cl.implicitlyBound.exists(_._1 == move.corrChildVar._1)
       case _ => false
     })
-      return Left(s"CNF step ${step.id}: generalized variable already occurs in its before-clause")
+      return Left(s"generalized variable already occurs in its before-clause")
     val typeOpenings = moves.zip(occurrences).collect {
       case (move: MoveTypeQuantStep, occurrence) => (move, occurrence)
     }
@@ -269,7 +269,7 @@ object ClausificationEncoding {
       }
     }
     val ctx = CnfContext(step, parentProofs.head, variableMap, encParent, encChild, generalizations, typeVars, occupiedNames)
-    Out.lp_debug_info(s"CNF step ${step.id}: parent ${parents.head.id} as ${ctx.parentProof}, ${generalizations.size} generalization(s)")
+    Out.lp_debug_info(s"parent ${parents.head.id} as ${ctx.parentProof}, ${generalizations.size} generalization(s)")
     Out.lp_debug_info(s"CNF shared variable map: ${ctx.variableMap.toSeq.sortBy(_._1)}")
     Out.lp_debug_info(s"CNF translated parent: ${ctx.encParent.term}")
     Out.lp_debug_info(s"CNF translated child: ${ctx.encChild.term}")
@@ -366,7 +366,7 @@ object ClausificationEncoding {
 
     val pointwiseGeneralization = replayOptions.fold(usePointwiseCnfGeneralization)(_.pointwiseGeneralization)
     if (!pointwiseGeneralization && ctx.generalizations.exists(_.isInstanceOf[CnfTypeGeneralization]))
-      return Left(s"CNF step ${step.id}: type generalization requires pointwise CNF reconstruction")
+      return Left(s"type generalization requires pointwise CNF reconstruction")
 
     // Undo each trailing Boolean block and its preceding generalization.
     val generalizations = ctx.generalizations.reverseIterator.buffered
