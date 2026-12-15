@@ -127,6 +127,13 @@ object lpTermBuilder {
   def forall(binders: Seq[Var[Level.Obj]], body: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
     binders.foldRight(body) { case (v, rest) => Forall(v.name -> LpType.El(olTy(v)), rest) }
 
+  /** Quantify mixed term/type binders in their given order, first outermost. */
+  def forallMixed(binders: Seq[Either[Var[Level.Obj], TyVar]], body: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+    binders.foldRight(body) {
+      case (Left(v), rest) => Forall(v.name -> LpType.El(olTy(v)), rest)
+      case (Right(v), rest) => TypeForall(v.name, rest)
+    }
+
   /** Wrap a meta-level type in Π binders over the given object variables. */
   def pi(binders: Seq[Var[Level.Obj]], body: LpType): LpType =
     if (binders.isEmpty) body else Pi(binders.map(Lifting.OlVarM(_)), body)
@@ -204,6 +211,35 @@ case class lpLiteralInst(term: LpTerm[Level.Obj], polarity: Boolean, eq: Boolean
 }
 
 object lpLiteralInst {
+  final case class EquationalForm(literal: lpLiteralInst,
+                                   lhs: LpTerm[Level.Obj],
+                                   rhs: LpTerm[Level.Obj])
+
+  /** Describe an equivalent equational literal at the requested polarity.
+    * Propositions use equality with top. If their polarity must change, negate
+    * the proposition inside that equality (for example P becomes not(not P =
+    * top) at negative polarity). This constructs a shape, not its proof.
+    * Existing equations keep their polarity and sides; changing their sign
+    * would change their meaning rather than just their representation.
+    */
+  def equationalForm(literal: lpLiteralInst,
+                      desiredPolarity: Boolean): Either[String, EquationalForm] = {
+    literal.unsignedTerm.toRight("Cannot prepare a negative literal without its polarity wrapper").flatMap { body =>
+      if (literal.eq) {
+        if (literal.polarity != desiredPolarity)
+          Left("Cannot change the polarity of an existing equational literal")
+        else body match {
+          case LogicConst.Eq(_, lhs, rhs) => Right(EquationalForm(literal, lhs, rhs))
+          case _ => Left("An equational literal does not contain an equality")
+        }
+      } else {
+        val lhs = if (literal.polarity == desiredPolarity) body else LogicConst.Not(body)
+        val rhs = LogicConst.Top
+        Right(EquationalForm(equality(HolBaseTypes.O, lhs, rhs, desiredPolarity), lhs, rhs))
+      }
+    }
+  }
+
   /** Construct an equational literal; `sideType` is the type of `lhs` and `rhs`. */
   def equality(sideType: OlMonoType,
                lhs: LpTerm[Level.Obj],
@@ -254,12 +290,6 @@ object lpClauseInst {
     lpClauseInst(disjunction,lits,vars,mlTerm)
   }
 
-  private def apply_to_single(cl: Clause, fullBvarsMap: Map[Int, String], suppressReduction: Boolean = false) = {
-    val encCls = ClauseEncoding.lits2Lp(cl.lits, fullBvarsMap, suppressReduction = suppressReduction)
-    val encVars = TermEncoding.vars2Lp(cl.implicitlyBound, fullBvarsMap).map(Left(_))
-    lpClauseInst(encCls,encVars)
-  }
-
   /**
     * Encode a sequence of clauses into Lambdapi, producing both their translated
     * clause instances and a map of all implicitly bound variables.
@@ -275,11 +305,12 @@ object lpClauseInst {
     */
   def apply_to_set(cls: Seq[Clause],
                    additionalImplicitlyBound: Seq[(Int, Type)],
-                   suppressReductionAt: Set[Int] = Set.empty): (Map[Int, String], Seq[lpClauseInst]) = {
+                   suppressReductionAt: Set[Int] = Set.empty,
+                   typeVars: TypeVariableContext = TypeVariableContext.unrestricted): (Map[Int, String], Seq[lpClauseInst]) = {
     val allImpBoundVars = (cls.flatMap(_.implicitlyBound) ++ additionalImplicitlyBound).distinct.sortBy(_._1).reverse
     val fullBvarsMap = ClauseEncoding.clauseVars2LP(allImpBoundVars)._2
     val encCls = cls.zipWithIndex.map { case (cl, index) =>
-      apply_to_single(cl, fullBvarsMap, suppressReductionAt.contains(index))
+      ClauseEncoding.clause2LP(cl, fullBvarsMap, suppressReductionAt.contains(index), typeVars)
     }
     (fullBvarsMap, encCls)
   }
@@ -287,8 +318,8 @@ object lpClauseInst {
   def apply_to_pair(cl0: Clause, cl1: Clause): (Map[Int, String], lpClauseInst, lpClauseInst) = {
     val allImpBoundVars = Seq(cl0,cl1).flatMap(_.implicitlyBound).distinct.sortBy(_._1).reverse
     val fullBvarsMap = ClauseEncoding.clauseVars2LP(allImpBoundVars)._2
-    val encCls0 = apply_to_single(cl0, fullBvarsMap)
-    val encCls1 = apply_to_single(cl1, fullBvarsMap)
+    val encCls0 = ClauseEncoding.clause2LP(cl0, fullBvarsMap)
+    val encCls1 = ClauseEncoding.clause2LP(cl1, fullBvarsMap)
     (fullBvarsMap, encCls0, encCls1)
   }
 }

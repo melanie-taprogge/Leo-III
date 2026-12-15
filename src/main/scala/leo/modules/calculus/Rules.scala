@@ -51,14 +51,14 @@ object FuncExt extends CalculusRule {
       val appliedRight = Term.mkTermApp(lit.right, newVars).betaNormalize
       assert(Term.wellTyped(appliedLeft), s"[FuncExt]: Positive polarity left result not well typed: ${appliedLeft.pretty(sig)}")
       assert(Term.wellTyped(appliedRight), s"[FuncExt]: Positive polarity right result not well typed: ${appliedRight.pretty(sig)}")
-      Literal.mkOrdered(appliedLeft, appliedRight, true)(sig)._1
+      Literal.mkOrdered(appliedLeft, appliedRight, true)(using sig)._1
     } else {
-      val skTerms = funArgTys.map(skTerm(_, vargen.existingVars, vargen.existingTyVars)(sig))
+      val skTerms = funArgTys.map(skTerm(_, vargen.existingVars, vargen.existingTyVars)(using sig))
       val appliedLeft = Term.mkTermApp(lit.left, skTerms).betaNormalize
       val appliedRight = Term.mkTermApp(lit.right, skTerms).betaNormalize
       assert(Term.wellTyped(appliedLeft), s"[FuncExt]: Negative polarity left result not well typed: ${appliedLeft.pretty(sig)}")
       assert(Term.wellTyped(appliedRight), s"[FuncExt]: Negative polarity right result not well typed: ${appliedRight.pretty(sig)}")
-      Literal.mkOrdered(appliedLeft, appliedRight, false)(sig)._1
+      Literal.mkOrdered(appliedLeft, appliedRight, false)(using sig)._1
     }
   }
 
@@ -73,14 +73,14 @@ object FuncExt extends CalculusRule {
       val appliedRight = Term.mkTermApp(lit.right, newVar).betaNormalize
       assert(Term.wellTyped(appliedLeft), s"[FuncExt]: Positive polarity left result not well typed: ${appliedLeft.pretty(sig)}")
       assert(Term.wellTyped(appliedRight), s"[FuncExt]: Positive polarity right result not well typed: ${appliedRight.pretty(sig)}")
-      Literal.mkOrdered(appliedLeft, appliedRight, true)(sig)._1
+      Literal.mkOrdered(appliedLeft, appliedRight, true)(using sig)._1
     } else {
-      val newSkArg = skTerm(argType, vargen.existingVars, vargen.existingTyVars)(sig)
+      val newSkArg = skTerm(argType, vargen.existingVars, vargen.existingTyVars)(using sig)
       val appliedLeft = Term.mkTermApp(lit.left, newSkArg).betaNormalize
       val appliedRight = Term.mkTermApp(lit.right, newSkArg).betaNormalize
       assert(Term.wellTyped(appliedLeft), s"[FuncExt]: Negative polarity left result not well typed: ${appliedLeft.pretty(sig)}")
       assert(Term.wellTyped(appliedRight), s"[FuncExt]: Negative polarity right result not well typed: ${appliedRight.pretty(sig)}")
-      Literal.mkOrdered(appliedLeft, appliedRight, false)(sig)._1
+      Literal.mkOrdered(appliedLeft, appliedRight, false)(using sig)._1
     }
   }
 
@@ -95,9 +95,9 @@ object FuncExt extends CalculusRule {
       val appliedRight = Term.mkTermApp(lit.right, newVars).betaNormalize
       assert(Term.wellTyped(appliedLeft), s"[FuncExt]: Positive polarity left result not well typed: ${appliedLeft.pretty(sig)}")
       assert(Term.wellTyped(appliedRight), s"[FuncExt]: Positive polarity right result not well typed: ${appliedRight.pretty(sig)}")
-      Literal.mkOrdered(appliedLeft, appliedRight, true)(sig)._1
+      Literal.mkOrdered(appliedLeft, appliedRight, true)(using sig)._1
     } else {
-      val skTerms = funArgTys.map(leo.modules.calculus.skTerm(_, initFV, vargen.existingTyVars)(sig)) //initFV: We only use the
+      val skTerms = funArgTys.map(leo.modules.calculus.skTerm(_, initFV, vargen.existingTyVars)(using sig)) //initFV: We only use the
       // free vars that were existent at the very beginning, i.e. simulating
       // that we applies func_ext to all negative literals first
       // in order to minimize the FVs inside the sk-term
@@ -105,13 +105,13 @@ object FuncExt extends CalculusRule {
       val appliedRight = Term.mkTermApp(lit.right, skTerms).betaNormalize
       assert(Term.wellTyped(appliedLeft), s"[FuncExt]: Negative polarity left result not well typed: ${appliedLeft.pretty(sig)}")
       assert(Term.wellTyped(appliedRight), s"[FuncExt]: Negative polarity right result not well typed: ${appliedRight.pretty(sig)}")
-      Literal.mkOrdered(appliedLeft, appliedRight, false)(sig)._1
+      Literal.mkOrdered(appliedLeft, appliedRight, false)(using sig)._1
     }
   }
 
   final def apply(vargen: leo.modules.calculus.FreshVarGen, lits: Seq[Literal])(implicit sig: Signature): Seq[Literal] = {
     val initFV = vargen.existingVars
-    lits.map(apply(_,vargen, initFV)(sig))
+    lits.map(apply(_,vargen, initFV)(using sig))
   }
 }
 
@@ -187,63 +187,26 @@ object FlexFlexUni extends CalculusRule {
   final def canApply(cl: Clause): Boolean = Clause.effectivelyEmpty(cl)
 
   final def apply(cl: Clause): (Clause, Subst) = {
-
-    import leo.datastructures.Term.{:::>,TypeLambda}
-
-    // Returns the first top-level flex-headed term under leading abstractions,
-    // or None if the side is not flex-headed
-    def flexHeadInfo(t: Term): Option[(Int, Seq[Term], Type)] = {
-      @annotation.tailrec
-      def go(term: Term, depth: Int): Option[(Int, Seq[Term], Type)] = term match {
-        case TermApp(Bound(_, scope), args) =>
-          if (scope > depth) Some((scope - depth, args, term.ty)) else None
-        case _ :::> body =>
-          go(body, depth + 1)
-        case TypeLambda(body) =>
-          go(body, depth)
-        case _ =>
-          None
-      }
-      go(t.etaExpand, 0)
-    }
-
+    assert(canApply(cl), "Expected an effectively empty clause")
     val variableGenerator = calculus.freshVarGen(cl)
+    val freshResults = scala.collection.mutable.Map.empty[Type, Term]
     var substMap: Map[Int, Term] = Map.empty
-    val lits = cl.lits.iterator
-    while (lits.hasNext) {
-      val lit = lits.next()
-      val (left,right) = (lit.left, lit.right)
-      val flexHeadLeft = flexHeadInfo(left)
-      val flexHeadRight = flexHeadInfo(right)
-      Out.lp_debug_info(s"flexhead left = $flexHeadLeft\nflexhead right = $flexHeadRight")
-
-      (flexHeadLeft,flexHeadRight) match {
-        case (Some((idxLeft, argsLeft, tyLeft)), Some((idxRight, argsRight, tyRight))) =>
-          // this is idxLeft_tyleft(argsleft) =? idxRight_tyright(argsRight)
-          // we want substitutions: idxLeft -> lambda (argsleft.size). freshVar,
-          //                        idxRight -> lambda (argsRight.size). freshVar
-
-          assert(tyLeft == tyRight)
-
-          val freshVar = variableGenerator.apply(tyLeft) // the result to project everything on.
-          Out.lp_debug_info(s"size of args: ${argsLeft.size} and ${argsRight.size}")
-          Out.lp_debug_info(s"args: ${argsLeft.map(_.pretty)} and ${argsRight.map(_.pretty)}")
-          if (!substMap.contains(idxLeft)) {
-            val leftBindingTarget: Term = Term.mkTermAbs(argsLeft.map(_.ty), freshVar.lift(argsLeft.size))
-            substMap = substMap + (idxLeft -> leftBindingTarget)
+    cl.lits.foreach { lit =>
+      (lit.left.etaContract, lit.right.etaContract) match {
+        case (TermApp(Bound(leftTy, idxLeft), _), TermApp(Bound(rightTy, idxRight), _)) =>
+          Seq((idxLeft, leftTy), (idxRight, rightTy)).foreach { case (index, headTy) =>
+            if (!substMap.contains(index)) {
+              // Fully constant functions also agree at partially applied occurrences.
+              val (argumentTypes, resultType) = headTy.splitFunParamTypes
+              val result = freshResults.getOrElseUpdate(resultType, variableGenerator(resultType))
+              substMap += index -> Term.mkTermAbs(argumentTypes, result.lift(argumentTypes.size))
+            }
           }
-          if (!substMap.contains(idxRight)) {
-            val rightBindingTarget: Term = Term.mkTermAbs(argsRight.map(_.ty), freshVar.lift(argsRight.size))
-            substMap = substMap + (idxRight -> rightBindingTarget)
-          }
-        case _ =>  // Nothing to do, cannot be applied
+        case _ => throw new IllegalArgumentException("Expected eta-contractible flex-headed applications")
       }
     }
-    Out.lp_debug_info(s"subst map: $substMap")
     val subst = Subst.fromMap(substMap)
-    val resultClause = cl.substitute(subst)
-    Out.lp_debug_info(s"did anything change?: ${resultClause != cl}\nclause before: ${cl.pretty}\nclause after: ${resultClause.pretty}")
-    (resultClause, subst)
+    (cl.substitute(subst), subst)
   }
 }
 
@@ -298,7 +261,7 @@ object PreUni extends AnyUni {
     val result = HuetsPreUnification.unifyAll(vargen, uniLits, uniDepth).iterator
     result.map {case (subst, flexflex) =>
       val newLiteralsFromFlexFlex = flexflex.map(eq => Literal.mkNeg(eq._1, eq._2))
-      val updatedOtherLits0 = otherLits.map(_.substituteOrdered(subst._1, subst._2)(sig)) // FIXME this one is slow
+      val updatedOtherLits0 = otherLits.map(_.substituteOrdered(subst._1, subst._2)(using sig)) // FIXME this one is slow
       val flippedLitIds = updatedOtherLits0.zipWithIndex.collect { case ((_, LiteralInfo(true, _)), idx) => idx }
       val normalizedLits = updatedOtherLits0.zipWithIndex.collect { case ((_, LiteralInfo(_, Some(mode))), idx) => (idx, mode) }
       val updatedOtherLits = updatedOtherLits0.map(_._1)
@@ -327,7 +290,7 @@ object PatternUni extends AnyUni {
       val subst = result.head._1
       Out.trace(s"Pattern unification successful: ${subst._1.pretty}")
       Out.trace(s"ty subst: ${subst._2.pretty}")
-      val updatedOtherLits0 = otherLits.map(_.substituteOrdered(subst._1, subst._2)(sig))
+      val updatedOtherLits0 = otherLits.map(_.substituteOrdered(subst._1, subst._2)(using sig))
       val flippedLitIds = updatedOtherLits0.zipWithIndex.collect { case ((_, LiteralInfo(true, _)), idx) => idx }
       val normalizedLits = updatedOtherLits0.zipWithIndex.collect { case ((_, LiteralInfo(_, Some(mode))), idx) => (idx, mode) }
       val resultClause = Clause(updatedOtherLits0.map(_._1))
@@ -562,7 +525,7 @@ object PrimSubst extends CalculusRule {
       val vargen = leo.modules.calculus.freshVarGen(cl)
       val binding = leo.modules.calculus.partialBinding(vargen,hd.ty, hdSymb)
       val subst = Subst.singleton(hd.fv.head._1, binding)
-      (cl.substituteOrdered(subst)(sig)._1,subst)
+      (cl.substituteOrdered(subst)(using sig)._1,subst)
     }
   }
 }
@@ -614,10 +577,10 @@ object OrderedEqFac extends CalculusRule {
     /* We cannot delete an element from the list, thats way we replace it by a trivially false literal,
     * that is later eliminated using Simp. */
     val lits_without_maxLit = cl.lits.updated(maxLitIndex, Literal.mkLit(LitTrue(),false))
-    val unification_task1: Literal = Literal.mkNegOrdered(maxLitSide1, withLitSide1)(sig)._1
-    val unification_task2: Literal = Literal.mkNegOrdered(maxLitSide2, withLitSide2)(sig)._1
+    val unification_task1: Literal = Literal.mkNegOrdered(maxLitSide1, withLitSide1)(using sig)._1
+    val unification_task2: Literal = Literal.mkNegOrdered(maxLitSide2, withLitSide2)(using sig)._1
 
-    val newlitsSimp = Simp.shallowSimp(lits_without_maxLit)(sig):+ unification_task1 :+ unification_task2
+    val newlitsSimp = Simp.shallowSimp(lits_without_maxLit)(using sig):+ unification_task1 :+ unification_task2
     Clause(newlitsSimp)
   }
 
@@ -674,12 +637,11 @@ object OrderedParamod extends CalculusRule {
     * @param intoIndex index of literal `l=r` in `intoClause` that is rewritten
     * @param intoSide side of `l=r` that is rewritten
     * @param intoPosition position in `side(l=r)` that is rewritten
-    * @return Result and pre-simplification clauses, followed by the rewriting-under-binders
-    *         and false-literal lambda-distinctness flags.
+    * @return Result and pre-simplification clauses, followed by the false-literal lambda-distinctness flag.
     */
   final def apply(withClause: Clause, withIndex: Int, withSide: Literal.Side,
             intoClause: Clause, intoIndex: Int, intoSide: Literal.Side, intoPosition: Position, intoSubterm: Term,
-                  simulateResolution: Boolean = false)(implicit sig: Signature): (Clause,Clause,Boolean,Boolean) = {
+                  simulateResolution: Boolean = false)(implicit sig: Signature): (Clause,Clause,Boolean) = {
     assert(withClause.lits.isDefinedAt(withIndex))
     assert(intoClause.lits.isDefinedAt(intoIndex))
     assert(withClause.lits(withIndex).polarity)
@@ -708,7 +670,7 @@ object OrderedParamod extends CalculusRule {
     Out.finest(s"otherSide (rewrittenIntolit right): ${otherSide.pretty(sig)}")
     Out.finest(s"rewrittenIntoLit left: ${findWithin.replaceAt(intoPosition,replaceBy.substitute(Subst.shift(intoPosition.abstractionCount))).betaNormalize.pretty(sig)}")
     /* Replace subterm (and shift accordingly) */
-    val rewrittenIntoLit = Literal.mkOrdered(findWithin.replaceAt(intoPosition,replaceBy.substitute(Subst.shift(intoPosition.abstractionCount))).betaNormalize,otherSide,intoLiteral.polarity)(sig)._1
+    val rewrittenIntoLit = Literal.mkOrdered(findWithin.replaceAt(intoPosition,replaceBy.substitute(Subst.shift(intoPosition.abstractionCount))).betaNormalize,otherSide,intoLiteral.polarity)(using sig)._1
     /* Replace old literal in intoClause (at index intoIndex) by the new literal `rewrittenIntoLit` */
     val rewrittenIntoLits = shiftedIntoLits.updated(intoIndex, rewrittenIntoLit).map(l =>
       Literal.mkLit(l.left.etaExpand, l.right.etaExpand, l.polarity, l.oriented)
@@ -716,17 +678,17 @@ object OrderedParamod extends CalculusRule {
     /* unification literal between subterm of intoLiteral (in findWithin side) and right side of withLiteral. */
     Out.finest(s"withClause.maxImpBound: ${Clause.maxImplicitlyBound(withClause)}")
     Out.finest(s"intoSubterm: ${intoSubterm.pretty(sig)}")
-    val unificationLit = Literal.mkNegOrdered(toFind.etaExpand, intoSubterm.etaExpand)(sig)._1
+    val unificationLit = Literal.mkNegOrdered(toFind.etaExpand, intoSubterm.etaExpand)(using sig)._1
     Out.finest(s"unificationLit: ${unificationLit.pretty(sig)}")
 
     val withoutUniLit = withLits_without_withLiteral ++ rewrittenIntoLits
     val result_preSimp = Clause(withoutUniLit :+ unificationLit)
-    val (newlits_simp0, rwUnderBinder, usedLambdaDistinctness) = Simp.shallowSimp_rwUnderBinder(withoutUniLit)(sig)
+    val (newlits_simp0, usedLambdaDistinctness) = Simp.shallowSimpWithInfo(withoutUniLit)(using sig)
     val newlits_simp = newlits_simp0 :+ unificationLit
 
     val result = Clause(newlits_simp)
     Out.finest(s"result: ${result.pretty(sig)}")
-    (result,result_preSimp,rwUnderBinder,usedLambdaDistinctness)
+    (result,result_preSimp,usedLambdaDistinctness)
   }
 }
 

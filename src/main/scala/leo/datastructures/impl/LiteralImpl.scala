@@ -52,7 +52,7 @@ object LiteralImpl {
     } else {
       import leo.Configuration.{TERM_ORDERING => ord}
       import leo.datastructures.{CMP_EQ, CMP_GT, CMP_LT}
-      val cmpResult = ord.compare(t1,t2)(sig)
+      val cmpResult = ord.compare(t1,t2)(using sig)
       if (cmpResult == CMP_EQ || cmpResult == CMP_GT)
        (EqLiteral(t1,t2,pol,true), LiteralInfo(false, None))
       else if (cmpResult == CMP_LT)
@@ -69,7 +69,7 @@ object LiteralImpl {
   }
 
 
-  private[this] final case class EqLiteral(left: Term,
+  private final case class EqLiteral(left: Term,
                                      right: Term,
                                      polarity: Boolean,
                                      oriented: Boolean) extends LiteralImpl {
@@ -84,13 +84,20 @@ object LiteralImpl {
     /** Returns true iff the literal is an unification constraint. */
     @inline def uni: Boolean = !polarity
     /** Returns true iff the literal is a flex-flex unification constraint, */
-    @inline def flexflex: Boolean = uni && left.flexHead && right.flexHead
+    @inline def flexflex: Boolean = uni && {
+      // Genuine leading abstractions require ordinary functional extensionality first.
+      def flexibleApplication(term: Term): Boolean = term.etaContract match {
+        case Term.TermApp(Term.Bound(_, _), _) => true
+        case _ => false
+      }
+      flexibleApplication(left) && flexibleApplication(right)
+    }
     /** Returns true iff the literal has a flexible head. */
     @inline val flexHead: Boolean = false
 
   }
 
-  private[this] final case class NonEqLiteral(left: Term,
+  private final case class NonEqLiteral(left: Term,
                                    polarity: Boolean) extends LiteralImpl {
     /** The left side of the literal's equation.
       * Invariant: `!equational => right = $true or right = $false`.

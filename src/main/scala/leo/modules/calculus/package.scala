@@ -50,7 +50,7 @@ package object calculus {
     /** Adds `vars` to the recorded variables. Subsequent calls to
       * methods of this variable generator will consider `vars` as already
       * existent variables. */
-    def addVars(vars: Traversable[(Int, Type)]): Unit
+    def addVars(vars: Iterable[(Int, Type)]): Unit
     /** Return all already used variables within the context of this generator.
       * The "newest" variable is the head of the list.
       * @example If `f` is a FreshVarGen for clause `cl`, then
@@ -88,7 +88,7 @@ package object calculus {
       curTy
     }
 
-    override final def addVars(variables: Traversable[(Int, Type)]): Unit = {
+    override final def addVars(variables: Iterable[(Int, Type)]): Unit = {
       val newVars = (variables.toSeq ++ vars).distinct
       vars = newVars.sortWith { case (l,r) =>
         l._1 > r._1
@@ -156,7 +156,7 @@ package object calculus {
   }
 
   def normalizeFVs(fvs0: Seq[Int]): Option[Subst] = {
-    val fvs = fvs0.distinct.sorted(Ordering.Int.reverse)
+    val fvs = fvs0.distinct.sorted(using Ordering.Int.reverse)
     if (fvs.nonEmpty && fvs.size != fvs.head) {
       Out.finest(s"FV Optimization needed")
       Out.finest(s"Old: \t${fvs.mkString("-")}")
@@ -168,7 +168,7 @@ package object calculus {
   }
 
   def normalizeTyFVs(tyFvs0: Seq[Int]): Option[Subst] = {
-    val tyFvs = tyFvs0.distinct.sorted(Ordering.Int.reverse)
+    val tyFvs = tyFvs0.distinct.sorted(using Ordering.Int.reverse)
     if (tyFvs.nonEmpty && tyFvs.size != tyFvs.head) {
       Out.finest(s"Ty FV Optimization needed")
       Out.finest(s"Old: \t${tyFvs.mkString("-")}")

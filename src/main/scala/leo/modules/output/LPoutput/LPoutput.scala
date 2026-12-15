@@ -1,22 +1,22 @@
 package leo.modules.output.LPoutput
 
 import leo.{Configuration, Out, modules}
-import leo.datastructures.Term.Integer
-import leo.datastructures.{ClauseAnnotation, ClauseProxy, Role_Axiom, Role_Conjecture, Role_Definition, Role_NegConjecture, Signature, Term, isPropSet}
+import leo.datastructures.Term.{Integer, Rational, Real}
+import leo.datastructures.{ClauseAnnotation, ClauseProxy, Kind, Role_Axiom, Role_Conjecture, Role_Definition, Role_NegConjecture, Signature, Subst, Term, isPropSet}
+import leo.modules.HOLSignature.TyForall
 import leo.modules.output.LPoutput.DetUniSimpEncoding.encodeDetUniSimp
 import leo.modules.output.LPoutput.LpLibs.ND.Terms
 import leo.modules.prover.LocalState
-import leo.modules.{numbersInProof, saturatedUserSignature, symbolsInProof}
+import leo.modules.{numbersInProof, orderedUserSignature, saturatedUserSignature, symbolsInProof, typeSymbolsInProof}
 import leo.modules.output.LPoutput.OldLpDatastructures.Encodings._
-import leo.modules.output.LPoutput.OldLpDatastructures.LPSignature.{lpDne, tempLib, tempLibDeps}
-import leo.modules.output.LPoutput.ModularProofEncoding.ParamodEncoding.encPara
+import leo.modules.output.LPoutput.OldLpDatastructures.LPSignature.lpDne
 import leo.modules.output.LPoutput.ClausificationEncoding.{encCnf, encCnfConj, encSkolem, useReflectiveCnfBooleanBridges}
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 import leo.modules.output.LPoutput.ModularProofEncoding._
 import leo.modules.output.LPoutput.NewLpDatastructures.LpTerm.{Obj, Wildcard}
 import leo.modules.output.LPoutput.NewLpDatastructures.LpType.{El, LpSet}
 import leo.modules.output.LPoutput.NewLpDatastructures.Stmt.Opaque
-import leo.modules.output.LPoutput.NewLpDatastructures.nameGeneration.nameInt
+import leo.modules.output.LPoutput.NewLpDatastructures.nameGeneration.{nameInt, nameRational, nameReal}
 
 import java.nio.file.{Files, Path, Paths, StandardOpenOption}
 import java.nio.charset.StandardCharsets
@@ -40,6 +40,17 @@ object LPoutput {
   private val explicitTypesVariableThreshold = 50
   private val defaultStandaloneSubproofThreshold = 15
 
+  private final case class ReplaySupport(
+    typeSubstitution: Boolean = false,
+    implicitTypeVariables: Boolean = false,
+    explicitTypeQuantification: Boolean = false,
+    polymorphicSymbols: Boolean = false
+  )
+
+  private val monomorphicReplay = ReplaySupport()
+  private val carryTypes = ReplaySupport(implicitTypeVariables = true, polymorphicSymbols = true)
+  private val replayTypeSubstitution = carryTypes.copy(typeSubstitution = true)
+
   private def useLargeContextEncoding(variableCount: Int, gdvMode: Boolean): Boolean =
     !gdvMode && variableCount >= explicitTypesVariableThreshold
 
@@ -57,9 +68,6 @@ object LPoutput {
   val abbreviationFormulaeFileNoDot = "F"
   val abbreviationFormulaeFile = if (outputSingleFile) "" else abbreviationFormulaeFileNoDot + "."
 
-  val nameTempFile = "UserTactic"
-  val customUserTacFile = false
-
   val setBuiltins = true
 
   val applyAllDefsTacName0 = "applyAllDefinitions"
@@ -76,11 +84,9 @@ object LPoutput {
 
   final class lpProofObject {
     var etaExpFlag: Boolean = true
-    var defRuleDefined: Boolean = false
   }
 
-  final class lpProofStepInfo (val identicalSteps: mutable.HashMap[Long, QName] = mutable.HashMap.empty,
-                               val additionalDefinedSymbols: Set[Signature.Key] = Set.empty) //todo: remove additionalDefinedSymbols
+  final class lpProofStepInfo(val identicalSteps: mutable.HashMap[Long, QName] = mutable.HashMap.empty)
 
   /** A source step's proof, before assembly chooses its declaration wrapper. */
   final case class EncodedProofStep(source: ClauseProxy,
@@ -89,7 +95,8 @@ object LPoutput {
                                     body: LpProofScript.Body,
                                     comment: LpProofScript.Comment,
                                     admittedWholesale: Boolean,
-                                    auxiliaryLemmas: Seq[Stmt.Definition] = Seq.empty) {
+                                    auxiliaryLemmas: Seq[Stmt.Definition] = Seq.empty,
+                                    cnfBridges: Seq[ClausificationEncoding.BridgeInfo] = Seq.empty) {
     /** Number of clause term variables, excluding binders inside formulas. */
     def variableCount: Int = source.cl.implicitlyBound.size
   }
@@ -153,57 +160,22 @@ object LPoutput {
     toProofStepOld(step, encStep, ruleName, scripts, notEncoded)
   }
 
-  def identifySteps(cl: ClauseProxy, identicalSteps: mutable.HashMap[Long, lpConstantTerm], sig:LpSig, encStep: lpClause): (Boolean, mutable.HashMap[Long, lpConstantTerm]) = {
-    var encodeStep = false
-    cl.annotation.parents foreach { parent =>
-      val encParent = clause2LP(parent.cl, Set.empty, sig.orig)._1
-      if (encParent == encStep) {
-        if (identicalSteps.contains(cl.id)) {
-          if (identicalSteps(cl.id) != nameStep(parent.id)) {
-            throw new Exception(s"step $cl.id ($encStep) is equivalent to two parents: ${cl.id}, ${parent.id} ")
-          }
-        }
-        if (identicalSteps.contains(parent.id)) {
-          // in this case we already have the parent as a key and want to map the new child to the parents parent
-          val exVal = identicalSteps(parent.id)
-          identicalSteps.update(cl.id, exVal)
-        } else {
-          // in this case we just want to link the child to the parent
-          val exVal = nameStep(parent.id)
-          identicalSteps.update(cl.id, exVal)
-        }
-      } else encodeStep = true
+  def identifySteps_new(cl: ClauseProxy, identicalSteps: mutable.HashMap[Long, QName],
+                        encStep: NewLpDatastructures.lpClauseInst,
+                        compareParent: ClauseProxy => Boolean = _ => true): (Boolean, mutable.HashMap[Long, QName]) = {
+    val parents = cl.annotation.parents
+    val matchingParent = parents.find { parent =>
+      compareParent(parent) && ClauseEncoding.clause2LP(parent.cl).asMl == encStep.asMl
     }
-    (encodeStep, identicalSteps)
-  }
-
-  def identifySteps_new(cl: ClauseProxy, identicalSteps: mutable.HashMap[Long, QName], encStep: NewLpDatastructures.lpClauseInst): (Boolean, mutable.HashMap[Long, QName]) = {
-    var encodeStep = false
-    val childId = cl.id
-    cl.annotation.parents foreach { parent => // todo: save them rather than translating over and over again
-      val encParent = NewLpDatastructures.ClauseEncoding.clause2LP(parent.cl)
-      if (encParent.termEq(encStep)) { // case: any potential differences are abstracted away by rendering -> need not prove
-        if (identicalSteps.contains(childId)) {
-          if (identicalSteps(childId) != nameStep(parent.id)) {
-            throw new Exception(s"step $childId ($encStep) is equivalent to two parents: ${childId}, ${parent.id} ")
-          }
-        }
-        if (identicalSteps.contains(parent.id)) {
-          // in this case we already have the parent as a key and want to map the new child to the parents parent
-          val exVal = identicalSteps(parent.id)
-          Out.lp_debug_info(s"identical steps for parent ${parent.id} (maps to ${exVal})")
-          identicalSteps.update(childId, exVal)
-        } else {
-          // in this case we just want to link the child to the parent
-          val exVal = nameStep_new(parent.id)
-          identicalSteps.update(childId, exVal)
-        }
-      } else {
-        //Out.lp_debug_info(s"child (step$childId) and parent (step${parent.id}) differ: (upper line child, lower line parent):\n${encStep}\n${encParent}")
-        encodeStep = true
-      }
+    matchingParent match {
+      case Some(parent) =>
+        val proofName = identicalSteps.getOrElse(parent.id, nameStep_new(parent.id))
+        Out.lp_debug_info(s"identical step ${cl.id} uses proof ${proofName} of parent ${parent.id}")
+        identicalSteps.update(cl.id, proofName)
+        (false, identicalSteps)
+      case None =>
+        (parents.nonEmpty, identicalSteps)
     }
-    (encodeStep, identicalSteps)
   }
 
   /** Construct source proof references after alias resolution.
@@ -243,21 +215,6 @@ object LPoutput {
 
   final case class ParentInfo(clPr: ClauseProxy, lpName: lpTerm)
 
-  def extractParentInfoN(child: ClauseProxy,
-                         identicalSteps: Map[Long, lpConstantTerm],
-                         expectedParents: Int
-                        ): Either[String, Seq[ParentInfo]] = {
-    val parents = child.annotation.parents
-    if (parents.length != expectedParents)
-      Left(s"Lambdapi encoding error: expected $expectedParents parents, got ${parents.length} (child id ${child.id})")
-    else {
-      def nameOf(p: ClauseProxy): lpConstantTerm =
-        identicalSteps.getOrElse(p.id, nameStep(p.id))
-
-     Right(parents.map(p => ParentInfo(p, nameOf(p))))
-    }
-  }
-
   def extractParentInfoN_new(child: ClauseProxy,
                          identicalSteps: Map[Long, QName],
                          expectedParents: Int,
@@ -271,43 +228,57 @@ object LPoutput {
     }
   }
 
-  def extractParentInfo2(child: ClauseProxy, identicalSteps: Map[Long, lpConstantTerm]): Either[String, (ParentInfo, ParentInfo)] = {
-    extractParentInfoN(child, identicalSteps, 2) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0, parent1)) => Right((parent0, parent1))
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
-    }
+  private def polymorphicReplayReason(step: ClauseProxy, sig: Signature, support: ReplaySupport): Option[String] = {
+    val info = step.furtherInfo
+    val hasTypeSubstitution =
+      info.para.exists(p => p.typeSubstNeeded || p.origTypeSubst != Subst.id) || info.addInfoEqFac.exists(_.origTypeSubst != Subst.id) ||
+      info.addInfoUni.subst.typeSubsts.nonEmpty || info.addInfoUni.origTypeSubst != Subst.id ||
+      info.addInfoDetUni.uniSubst.encSubst.typeSubsts.nonEmpty ||
+      info.addInfoDetUni.uniSubst.origTypeSubst != Subst.id ||
+      info.addInfoRw.exists(_.origTypeSubst != Subst.id)
+
+    val clauses = step.cl +: step.annotation.parents.map(_.cl)
+    if (!support.typeSubstitution && hasTypeSubstitution) Some("type substitution")
+    else if (!support.implicitTypeVariables && clauses.exists(_.typeVars.nonEmpty))
+      Some("implicit type variables in a premise or conclusion")
+    else if (!support.explicitTypeQuantification && clauses.exists(_.symbols.contains(TyForall.key)))
+      Some("explicit type quantification in a premise or conclusion")
+    else if (!support.polymorphicSymbols && clauses.exists(_.symbols.distinct.exists { key =>
+      val symbol = sig(key)
+      !symbol.isFixedSymbol && symbol.hasType && symbol._ty.isPolyType
+    })) Some("polymorphic user symbol in a premise or conclusion")
+    else None
   }
 
-  def extractParentInfo2_new(child: ClauseProxy, identicalSteps: Map[Long, QName], proofReferences: ProofReferences = ProofReferences()): Either[String, (ParentInfo, ParentInfo)] = {
-    extractParentInfoN_new(child, identicalSteps, 2, proofReferences) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0, parent1)) => Right((parent0, parent1))
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
+  /** Synthetic Skolem definition nodes refer to the pointwise equality emitted from the signature. */
+  private def skolemDefinitionName(step: ClauseProxy, sig: Signature): Option[QName] =
+    (step.role, step.annotation, step.cl.lits) match {
+      case (Role_Definition, ClauseAnnotation.FromSystem("definition", _, _), Seq(literal))
+        if literal.equational && literal.polarity =>
+        literal.left match {
+          case Term.Symbol(key) if isPropSet(Signature.PropSkolemConstant, sig(key).flag) &&
+              sig(key).hasDefn && literal.right == sig(key)._defn =>
+            Some(nameSkDef(key, sig))
+          case _ => None
+        }
+      case _ => None
     }
-  }
-
-  def extractParentInfo1(child: ClauseProxy, identicalSteps: Map[Long, lpConstantTerm]): Either[String, ParentInfo] = {
-    extractParentInfoN(child, identicalSteps, 1) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0)) => Right(parent0)
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
-    }
-  }
-
-  def extractParentInfo1_new(child: ClauseProxy, identicalSteps: Map[Long, QName], proofReferences: ProofReferences = ProofReferences()): Either[String, ParentInfo] = {
-    extractParentInfoN_new(child, identicalSteps, 1, proofReferences) match {
-      case Left(error) => Left(error)
-      case Right(Seq(parent0)) => Right(parent0)
-      case _ => Left(s"Lambdapi encoding error: Failure when extracting parent info")
-    }
-  }
 
   def step2LP(cl: ClauseProxy, sig: LpSig, st: lpProofObject, stepInfo: lpProofStepInfo,
               proofReferences: ProofReferences = ProofReferences(),
               useTypedIntroduction: Boolean = false,
               standaloneSubproofThreshold: Option[Int] = None,
-              enclosingNames: Set[String] = Set.empty): (Option[EncodedProofStep], lpProofStepInfo) = {
+              enclosingNames: Set[String] = Set.empty,
+              useReflectiveCnfBooleanBridges: Boolean = ClausificationEncoding.useReflectiveCnfBooleanBridges,
+              cnfReplayOptions: Option[ClausificationEncoding.ReplayOptions] = None,
+              transparentDefinitions: Boolean = true): (Option[EncodedProofStep], lpProofStepInfo) = {
+
+    skolemDefinitionName(cl, sig.orig) match {
+      case Some(name) =>
+        stepInfo.identicalSteps.update(cl.id, name)
+        return (None, new lpProofStepInfo(stepInfo.identicalSteps))
+      case None =>
+    }
 
     val stepName = nameStep(cl.id).name
     val rule = cl.annotation.fromRule
@@ -324,169 +295,175 @@ object LPoutput {
 
     val (encStep0) = ClauseEncoding.clause2LP(cl.cl)
     val encStep = encStep0.asMl
-    val (needsEnc, newIdenticalSteps) = identifySteps_new(cl,stepInfo.identicalSteps,encStep0)
+    val (needsEnc, newIdenticalSteps) = identifySteps_new(cl, stepInfo.identicalSteps, encStep0,
+      parent => skolemDefinitionName(parent, sig.orig).isEmpty)
 
     if ((cl.role != Role_Conjecture) && needsEnc && (rule != null)) {
+      val outputInfo = new lpProofStepInfo(newIdenticalSteps)
+
+      def replayWith(support: ReplaySupport = monomorphicReplay)
+                    (encode: => (Option[EncodedProofStep], lpProofStepInfo)): (Option[EncodedProofStep], lpProofStepInfo) =
+        polymorphicReplayReason(cl, sig.orig, support) match {
+          case Some(reason) =>
+            val pending = Some(s"polymorphic replay pending ($reason)")
+            (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), pending), outputInfo)
+          case None => encode
+        }
+
       rule match {
+        case leo.modules.calculus.FullCNF | leo.modules.calculus.RenameCNF =>
+          replayWith(carryTypes.copy(explicitTypeQuantification = true)) {
+            encCnf(cl, parentProofs, sig, useTypedIntroduction, standaloneSubproofThreshold,
+              namesInScope, useReflectiveCnfBooleanBridges, cnfReplayOptions) match {
+              case Right(encoding) =>
+                val result = toProofStepOld(cl, encStep, rule.name, Left(encoding.scripts), None)
+                (result.map(_.copy(auxiliaryLemmas = encoding.auxiliaryLemmas, cnfBridges = encoding.bridges)), outputInfo)
+              case Left(reason) =>
+                (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
+            }
+          }
+
+        case leo.modules.calculus.CnfSkolem => replayWith(carryTypes.copy(explicitTypeQuantification = true)) {
+          val encoding = encSkolem(cl, parentProofs, sig, useTypedIntroduction = useTypedIntroduction,
+            typeSkolemDefinitionsAvailable = transparentDefinitions)
+          encoding match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, rule.name, Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        case leo.modules.calculus.CnfConj => replayWith(carryTypes) {
+          val encoding = encCnfConj(cl, parentProofs, sig, useTypedIntroduction = useTypedIntroduction)
+          encoding match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, rule.name, Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        case leo.modules.calculus.PolaritySwitch => replayWith(carryTypes) {
+          val encoding = encPolaritySwitch(cl, cl.annotation.parents.head, parentInLpEncID.head, sig.orig) //¿polarity switch always only has one parent, right?
+          (toProofStepOld(cl, encStep, "PolaritySwitch", encoding, None),outputInfo)
+        }
+
+        case leo.modules.calculus.FuncExt =>
+          val editedLiterals = cl.furtherInfo.edLitBeforeAfter
+          if (editedLiterals.exists { case (before, _) => !before.polarity }) {
+            // Report the unsupported branch before checking polymorphic replay.
+            (toProofStepOld(cl, encStep, "FuncExt", Left(Seq.empty),
+              Some("FuncExt can not be encoded: NFE literals unencoded")), outputInfo)
+          } else {
+            val positiveReplay = editedLiterals.nonEmpty && editedLiterals.forall(_._1.polarity)
+            val support = if (positiveReplay) carryTypes else monomorphicReplay
+            replayWith(support) {
+              val encoding = encFuncExtPos(cl, cl.annotation.parents.head, editedLiterals, parentInLpEncID.head, sig.orig)
+              (toProofStepOld(cl, encStep, "FuncExt", encoding._1, encoding._2),outputInfo)
+            }
+          }
+
+        case leo.modules.calculus.BoolExt => replayWith(carryTypes) {
+          val encoding = encBoolExt(cl, cl.annotation.parents.head, parentInLpEncID.head, cl.furtherInfo.addInfoBoolExt, sig.orig)
+          (toProofStepOld(cl, encStep, "BoolExt", encoding._1, encoding._2),outputInfo)
+        }
+
+        case leo.modules.calculus.OrderedEqFac => replayWith(replayTypeSubstitution) {
+          FactoringEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig, useTypedIntroduction) match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "OrderedEqFac", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "OrderedEqFac", Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        ////////////////////////////////////////
+        // Paramodulation encoding
+        case leo.modules.calculus.OrderedParamod => replayWith(replayTypeSubstitution) {
+          ParamodulationEncoding.encodeParamod(cl, cl.annotation.parents, parentProofs, sig, useTypedIntroduction) match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "OrderedPara", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "OrderedPara", Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        case leo.modules.calculus.DefExpSimp => replayWith(
+          carryTypes.copy(explicitTypeQuantification = transparentDefinitions)
+        ) {
+          DefExpSimpEncoding.encode(cl, cl.annotation.parents.head, parentProofs.head, sig,
+            transparentDefinitions, useTypedIntroduction) match {
+            case EncodeResult.Encoded(scripts) =>
+              st.etaExpFlag = true
+              (toProofStepOld(cl, encStep, "DefExpand", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) =>
+              (toProofStepOld(cl, encStep, "DefExpand", Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        case leo.modules.calculus.Simp => cl.furtherInfo.addInfoSimpRule match {
+          case Some(simpRule @ ("eqSimp" | "paraSimp" | "detUniInferences")) => replayWith(carryTypes) {
+            if (simpRule == "eqSimp") {
+              val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness)
+              (toProofStepOld(cl, encStep, "FormulaSimp", lpProofScript(allSteps), notEncoded),outputInfo)
+            } else if (simpRule == "paraSimp") {
+              val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness, Seq(cl.annotation.parents.head.cl.lits.length - 1))
+              (toProofStepOld(cl, encStep, "FormulaSimp", lpProofScript(allSteps), notEncoded),outputInfo)
+            } else {
+              val encProof = encodeDetUniSimp(cl.annotation.parents.head,cl,parentProofs.head,sig, useTypedIntroduction = useTypedIntroduction)
+              encProof match {
+                case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "DetUniSimp", Left(scripts), None), outputInfo)
+                case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), Some(reason)), outputInfo)
+              }
+            }
+          }
+          case Some(simpRule) =>
+            val annotation = Some(s"Simp: $simpRule currently not encoded")
+            (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), annotation),outputInfo)
+          case None =>
+            val annotation = Some("Simp: Unidentified formula simplification unencoded")
+            (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), annotation),outputInfo)
+        }
+
+        case leo.modules.calculus.PreUni => replayWith(replayTypeSubstitution) {
+          val encProof = encodePreUni(cl.annotation.parents.head, cl, parentProofs.head, sig, useTypedIntroduction = useTypedIntroduction)
+          encProof match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "PreUni", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        case leo.modules.calculus.RewriteSimp => replayWith(replayTypeSubstitution) {
+          val encodingRewrite = RewriteSimpEncoding.encRewrite(cl, cl.annotation.parents, parentProofs, sig, useTypedIntroduction = useTypedIntroduction)
+          encodingRewrite match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "RewriteSimp", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "RewriteSimp", Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        case leo.modules.calculus.Miniscope => replayWith(carryTypes) {
+          val encoding = MiniscopeEncoding.encMiniscope(cl, parentProofs, sig)
+          encoding match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "Miniscope", Left(scripts), None), outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "Miniscope", Left(Seq.empty), Some(reason)), outputInfo)
+          }
+        }
+
+        case leo.modules.calculus.LiftEq => replayWith(carryTypes) {
+          val encodingLiftEq = encLiftEq(cl, cl.annotation.parents, cl.furtherInfo.addInfoLiftEq, parentInLpEncID, sig.orig)
+          (toProofStepOld(cl, encStep, "LiftEq", encodingLiftEq._1, encodingLiftEq._2),outputInfo)
+        }
+
+        case leo.modules.calculus.PatternUni => replayWith(replayTypeSubstitution) {
+          val encProof = encodePatternUni(cl.annotation.parents.head,cl,parentProofs.head,sig, useTypedIntroduction = useTypedIntroduction)
+          encProof match {
+            case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, rule.name, Left(scripts), None),outputInfo)
+            case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)),outputInfo)
+          }
+        }
 
         case _ =>
-          val outputInfo = new lpProofStepInfo(newIdenticalSteps)
-
-          rule match {
-            case leo.modules.calculus.FullCNF | leo.modules.calculus.RenameCNF =>
-              encCnf(cl, parentProofs, sig, useTypedIntroduction, standaloneSubproofThreshold,
-                namesInScope) match {
-                case Right(encoding) =>
-                  val result = toProofStepOld(cl, encStep, rule.name, Left(encoding.scripts), None)
-                  (result.map(_.copy(auxiliaryLemmas = encoding.auxiliaryLemmas)), outputInfo)
-                case Left(reason) =>
-                  (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
-              }
-
-            case leo.modules.calculus.CnfSkolem =>
-              val encoding = encSkolem(cl, parentProofs, sig, useTypedIntroduction = useTypedIntroduction)
-              encoding match {
-                case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, rule.name, Left(scripts), None), outputInfo)
-                case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
-              }
-
-            case leo.modules.calculus.CnfConj =>
-              val encoding = encCnfConj(cl, parentProofs, sig, useTypedIntroduction = useTypedIntroduction)
-              encoding match {
-                case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, rule.name, Left(scripts), None), outputInfo)
-                case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
-              }
-
-            case leo.modules.calculus.PolaritySwitch =>
-              val encoding = encPolaritySwitch(cl, cl.annotation.parents.head, parentInLpEncID.head, sig.orig) //¿polarity switch always only has one parent, right?
-              (toProofStepOld(cl, encStep, "PolaritySwitch", encoding, None),outputInfo)
-
-            case leo.modules.calculus.FuncExt =>
-              val encoding = encFuncExtPos(cl, cl.annotation.parents.head, cl.furtherInfo.edLitBeforeAfter, parentInLpEncID.head, sig.orig)
-              (toProofStepOld(cl, encStep, "FuncExt", encoding._1, encoding._2),outputInfo)
-
-            case leo.modules.calculus.BoolExt =>
-              val encoding = encBoolExt(cl, cl.annotation.parents.head, parentInLpEncID.head, cl.furtherInfo.addInfoBoolExt, sig.orig)
-              (toProofStepOld(cl, encStep, "BoolExt", encoding._1, encoding._2),outputInfo)
-
-            case leo.modules.calculus.OrderedEqFac =>
-              val encodings = encEqFact_proofScript(cl, cl.annotation.parents.head, cl.furtherInfo.addInfoEqFac, parentInLpEncID.head, sig.orig)
-              (toProofStepOld(cl, encStep, "OrderedEqFac", encodings._1, encodings._2),outputInfo)
-
-            ////////////////////////////////////////
-            // Paramodulation encoding
-            case leo.modules.calculus.OrderedParamod =>
-              val (parentWithClause, parentIntoClause) = extractParentInfo2_new(cl, stepInfo.identicalSteps.toMap, proofReferences) match {
-                case Left(error) => throw new Exception(error)
-                case Right(value) => value
-              }
-              val addInfoPara = cl.furtherInfo.para match {
-                case Some(value) => value
-                case None => throw new Exception("Error in Lmabdapi encoding: No additional information for the Lambdapi encoding was supplied")
-              }
-              val (encProof, cantencode) = encPara(cl.cl, parentWithClause, parentIntoClause, addInfoPara, sig.orig)
-              (toProofStepOld(cl, encStep, "OrderedPara", encProof, cantencode),outputInfo)
-
-            case leo.modules.calculus.DefExpSimp =>
-              //throw new Exception(s"expanded defs: ${cl.furtherInfo.addInfoDefExp}")
-              // todo: eta expansion
-              val (proofSteps, cantENcode) = EncDefExSimp(cl, cl.annotation.parents.head, st.defRuleDefined, cl.furtherInfo.rwUnderBinder, cl.furtherInfo.addInfoDefExp, applyAllDefsTacName0, parentInLpEncID.head, sig.orig)
-              if (!cantENcode.isDefined) st.etaExpFlag = true
-              (toProofStepOld(cl, encStep, "DefExpand", lpProofScript(proofSteps), cantENcode),outputInfo)
-
-            case leo.modules.calculus.Simp =>
-              if (cl.furtherInfo.addInfoSimpRule.isDefined) {
-                if (cl.furtherInfo.addInfoSimpRule.get == "eqSimp") {
-//                  if (cl.furtherInfo.rwUnderBinder) {
-//                    (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), Some("Simp: This instance can not be encoded yet as it requires RW under Binder")),outputInfo)
-//                  }
-//                  else {
-                    val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness)
-                    (toProofStepOld(cl, encStep, s"FormulaSimp", lpProofScript(allSteps), notEncoded),outputInfo)
-//                  }
-                } else if (cl.furtherInfo.addInfoSimpRule.get == "paraSimp") {
-//                  if (cl.furtherInfo.rwUnderBinder) {
-//                    (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), Some("Simp: This instance can not be encoded yet as it requires RW under Binder")), outputInfo)
-//                  }
-//                  else {
-                    val (allSteps, notEncoded) = newSimpEncoding(cl.cl, cl.annotation.parents.head.cl, parentInLpEncID.head, sig.orig, cl.furtherInfo.simpUsedLambdaDistinctness, Seq(cl.annotation.parents.head.cl.lits.length - 1))
-                    (toProofStepOld(cl, encStep, s"FormulaSimp", lpProofScript(allSteps), notEncoded), outputInfo)
-//                  }
-                }else if (cl.furtherInfo.addInfoSimpRule.get == "detUniInferences") {
-                  val encProof = encodeDetUniSimp(cl.annotation.parents.head,cl,parentProofs.head,sig, useTypedIntroduction = useTypedIntroduction)
-                  encProof match {
-                    case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "DetUniSimp", Left(scripts), None), outputInfo)
-                    case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), Some(reason)), outputInfo)
-                  }
-                } else {
-                  val annotation = Some(s"Simp: ${cl.furtherInfo.addInfoSimpRule.get} currently not encoded")
-                  (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), annotation),outputInfo)
-                }
-              } else {
-                val annotation = Some("Simp: Unidentified formula simplification unencoded")
-                (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", lpProofScript(Seq.empty), annotation),outputInfo)
-              }
-
-            case leo.modules.calculus.PreUni =>
-              val encProof = encodePreUni(cl.annotation.parents.head, cl, parentProofs.head, sig, useTypedIntroduction = useTypedIntroduction)
-              encProof match {
-                case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "PreUni", Left(scripts), None), outputInfo)
-                case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, s"Rule ${rule.name} not encoded yet", Left(Seq.empty), Some(reason)), outputInfo)
-              }
-
-            case leo.modules.calculus.RewriteSimp =>
-              val encodingRewrite = RewriteSimpEncoding.encRewrite(cl, cl.annotation.parents, cl.furtherInfo.addInfoSimp, parentProofs, sig, useTypedIntroduction = useTypedIntroduction)
-              encodingRewrite match {
-                case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "RewriteSimp", Left(scripts), None), outputInfo)
-                case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "RewriteSimp", Left(Seq.empty), Some(reason)), outputInfo)
-              }
-
-            case leo.modules.calculus.Miniscope =>
-              val encoding = MiniscopeEncoding.encMiniscope(cl, parentProofs, sig)
-              encoding match {
-                case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, "Miniscope", Left(scripts), None), outputInfo)
-                case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, "Miniscope", Left(Seq.empty), Some(reason)), outputInfo)
-              }
-
-            case leo.modules.calculus.LiftEq =>
-              val encodingLiftEq = encLiftEq(cl, cl.annotation.parents, cl.furtherInfo.addInfoLiftEq, parentInLpEncID, sig.orig)
-              (toProofStepOld(cl, encStep, "LiftEq", encodingLiftEq._1, encodingLiftEq._2),outputInfo)
-
-            case leo.modules.calculus.PatternUni =>
-              val encProof = encodePatternUni(cl.annotation.parents.head,cl,parentProofs.head,sig, useTypedIntroduction = useTypedIntroduction)
-              encProof match {
-                case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, rule.name, Left(scripts), None),outputInfo)
-                case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)),outputInfo)
-              }
-
-            case _ =>
-              val parentIDs = parentInLpEncID_new.map(name => Renderer.qname(name, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
-              (toProofStepOld(cl, encStep, rule.name, lpProofScript(Seq.empty), Option(s"unencoded rule applied to ${parentIDs.mkString(", ")}")),outputInfo)
-          }
+          val parentIDs = parentInLpEncID_new.map(name => Renderer.qname(name, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
+          (toProofStepOld(cl, encStep, rule.name, lpProofScript(Seq.empty), Option(s"unencoded rule applied to ${parentIDs.mkString(", ")}")), outputInfo)
       }
     }else{
       val outputInfo = new lpProofStepInfo(newIdenticalSteps)
       if (rule == null && (cl.role != Role_Conjecture)) {
-        val skolemDefinition = (cl.role, cl.annotation, cl.cl.lits) match {
-          case (Role_Definition, ClauseAnnotation.FromSystem("definition", _, _), Seq(literal))
-            if literal.equational && literal.polarity =>
-            literal.left match {
-              case Term.Symbol(key) if isPropSet(Signature.PropSkolemConstant, sig.orig(key).flag) &&
-                  sig.orig(key).hasDefn && literal.right == sig.orig(key)._defn =>
-                Some(nameSkDef(key, sig.orig))
-              case _ => None
-            }
-          case _ => None
-        }
-        skolemDefinition match {
-          case Some(definitionName) =>
-            // Skolemization consumes the declared pointwise equality, instantiated with its recorded variables.
-            newIdenticalSteps.update(cl.id, definitionName)
-            (None, outputInfo)
-          case None =>
-            Out.lp_debug_info(s"role : ${cl.role}")
-            (toProofStepOld(cl, encStep, "Tautology", lpProofScript(Seq.empty), Some("Tautology generation not yet encoded")), outputInfo)
-        }
+        Out.lp_debug_info(s"role : ${cl.role}")
+        (toProofStepOld(cl, encStep, "Tautology", lpProofScript(Seq.empty), Some("Tautology generation not yet encoded")), outputInfo)
       }else{
         (None, outputInfo)
       }
@@ -512,83 +489,116 @@ object LPoutput {
 
     // Create the makefile
     val makefileContent =
-      s"""|.POSIX:
-          |.SUFFIXES:
+      """|# Individual proof package: the same LP -> DK -> Rocq workflow as the libraries.
+          |.DEFAULT_GOAL := check
+          |.DELETE_ON_ERROR:
           |
-          |.PHONY: default
-          |default: lpo
+          |-include translation.mk
+          |# Optional development overrides. With neither set, use installed LP packages
+          |# and discover the native translation bundles through Rocq.
+          |STDLIB ?=
+          |LEOLIB ?=
+          |LAMBDAPI ?= lambdapi
+          |ROCQ ?= rocq
+          |ROCQCHK ?= rocqchk
+          |export LC_ALL := en_US.UTF-8
           |
-          |LP := $$(wildcard $nameSignatureFile.lp) \\
-          |      $$(wildcard $nameFormulaeFile.lp) \\
-          |      $$(filter-out $nameSignatureFile.lp $nameFormulaeFile.lp $proofFileName.lp encoding.lp mappings.lp,$$(wildcard *.lp)) \\
-          |      $$(wildcard $proofFileName.lp)
+          |LP_MAPS = $(if $(strip $(STDLIB)),--map-dir=Stdlib:$(abspath $(STDLIB))) $(if $(strip $(LEOLIB)),--map-dir=Leo-III-lambdapi-lib:$(abspath $(LEOLIB)))
+          |SOURCE_ROOT := $(shell sed -n 's/^root_path[[:space:]]*=[[:space:]]*//p' lambdapi.pkg)
+          |LPFILES := $(filter-out encoding.lp mapping.lp mappings.lp renaming.lp,$(wildcard *.lp))
+          |PREPARED := $(addprefix rocq/,$(LPFILES))
+          |DKFILES := $(PREPARED:%.lp=%.dk)
+          |VFILES := $(PREPARED:%.lp=%.v)
+          |CONFIG := Makefile $(wildcard translation.mk)
           |
-          |LPO := $$(LP:%.lp=%.lpo)
-          |.PHONY: lpo
-          |lpo: $$(LPO)
+          |.PHONY: help check libraries lp dk v vo rocq rocq-check clean
+          |help:
+          |	@printf '%s\n' 'make check      Check the original LP package against STDLIB and LEOLIB.' 'make rocq       Build library dependencies, export and compile this package.' 'make rocq-check Independently kernel-check the compiled package.' 'Installed libraries are discovered automatically; STDLIB/LEOLIB optionally select source checkouts.' 'Generated files live in rocq/. Boolean bridges are checked by native Rocq reflection.'
           |
-          |.PHONY: clean-lpo
-          |clean-lpo:
-          |\t-find . -name '*.lpo' -delete
+          |check:
+          |	$(LAMBDAPI) check -v 0 $(LP_MAPS) $(LPFILES)
           |
-          |%.lpo: %.lp
-          |\tlambdapi check --gen-obj $$<
+          |clean:
+          |	rm -rf rocq
           |
-          |.PHONY: install
-          |install: $pkgFileName $$(LP)
-          |\tfor f in $$(LP); do \\
-          |\t  lambdapi check --gen-obj "$$$$f"; \\
-          |\t  obj=$$$${f%.lp}.lpo; \\
-          |\t  lambdapi install $pkgFileName "$$$$f" "$$$$obj"; \\
-          |\tdone
+          |# LP-only checking/help/clean must not require Rocq to be installed.
+          |ifneq ($(filter rocq rocq-check libraries lp dk v vo rocq/%,$(MAKECMDGOALS)),)
+          |ROCQ_WHERE := $(shell $(ROCQ) c -where 2>/dev/null)
+          |ifeq ($(strip $(ROCQ_WHERE)),)
+          |$(error Rocq is unavailable; put it on PATH before using Rocq targets)
+          |endif
+          |empty :=
+          |space := $(empty) $(empty)
+          |ROCQ_ROOTS := $(if $(strip $(ROCQ_LIB_ROOT)),$(ROCQ_LIB_ROOT),$(subst :,$(space),$(ROCQPATH)) $(ROCQ_WHERE)/user-contrib)
+          |find_bundle = $(firstword $(foreach root,$(ROCQ_ROOTS),$(if $(wildcard $(root)/$(1)/$(2)),$(root)/$(1))))
+          |STD_ROCQ := $(if $(strip $(STDLIB)),$(abspath $(STDLIB)/rocq),$(call find_bundle,Lambdapi,encoding.lp))
+          |LEO_ROCQ := $(if $(strip $(LEOLIB)),$(abspath $(LEOLIB)/rocq),$(call find_bundle,Leo,mapping.lp))
+          |ifeq ($(strip $(STD_ROCQ)),)
+          |$(error No installed Lambdapi Rocq bundle found; install the stdlib Rocq package, set ROCQ_LIB_ROOT/ROCQPATH, or provide STDLIB=<source-checkout>)
+          |endif
+          |ifeq ($(strip $(LEO_ROCQ)),)
+          |$(error No installed Leo Rocq bundle found; install the Leo Rocq package, set ROCQ_LIB_ROOT/ROCQPATH, or provide LEOLIB=<source-checkout>)
+          |endif
+          |STDMODULES = $(filter-out encoding mapping renaming,$(basename $(notdir $(wildcard $(STD_ROCQ)/*.lp))))
+          |LEOMODULES := EPrules CNFeq MetaTheorems Miniscoping TptpArithmatic misc CNFCore
+          |EXPORT = $(LAMBDAPI) export -w -v 0 -o stt_rocq --encoding $(STD_ROCQ)/encoding.lp --mapping $(LEO_ROCQ)/mapping.lp
           |
-          |.PHONY: uninstall
-          |uninstall: $pkgFileName
-          |\tlambdapi uninstall $pkgFileName
+          |libraries:
+          |	@$(if $(strip $(STDLIB)),$(MAKE) -C $(STD_ROCQ),test -r "$(STD_ROCQ)/mapping.vo" || { echo 'Installed stdlib Rocq modules are missing; reinstall its Rocq bundle.' >&2; exit 1; })
+          |	@$(if $(strip $(LEOLIB)),$(MAKE) -C $(LEO_ROCQ) STDLIB=$(STD_ROCQ),test -r "$(LEO_ROCQ)/CNFReflection.vo" || { echo 'Installed Leo Rocq modules are missing; reinstall its Rocq bundle.' >&2; exit 1; })
           |
-          |DK := $$(LP:%.lp=%.dk)
+          |$(LEO_ROCQ)/mapping.lp $(LEO_ROCQ)/renaming.lp: | libraries
+          |	@test -f $@
           |
-          |.PHONY: dk
-          |dk: $$(DK)
+          |rocq/lambdapi.pkg: lambdapi.pkg $(CONFIG)
+          |	@mkdir -p rocq
+          |	@printf '%s\n' 'package_name = proof-rocq' 'root_path = Proof' > $@
           |
-          |%.dk: %.lp
-          |\t-find . -name '*.lpo' -delete
-          |\tlambdapi export -o dk $$< > $$@
+          |$(PREPARED): rocq/%.lp: %.lp $(CONFIG)
+          |	@mkdir -p rocq
+          |	sed -e 's/^\([[:space:]]*\)opaque /\1/' -e 's/Stdlib\./Lambdapi./g' -e 's/Leo-III-lambdapi-lib\./Leo./g' -e 's/$(SOURCE_ROOT)\./Proof./g' -e 's/\.Set\([ ;]\)/.Sets\1/' -e 's/\.Prop\([ ;]\)/.Props\1/' $< > $@
           |
-          |.PHONY: clean-dk
-          |clean-dk: clean-dko
-          |\t-find . -name '*.dk' -delete
+          |lp: rocq/lambdapi.pkg $(PREPARED)
           |
-          |DKO := $$(DK:%.dk=%.dko)
+          |$(DKFILES): rocq/%.dk: rocq/%.lp $(PREPARED) rocq/lambdapi.pkg | libraries
+          |	cd rocq && $(LAMBDAPI) export -o dk -w -v 0 --map-dir=Lambdapi:$(STD_ROCQ) --map-dir=Leo:$(LEO_ROCQ) $*.lp > $*.dk
           |
-          |.PHONY: dko
-          |dko: $$(DKO)
+          |dk: $(DKFILES)
           |
-          |%.dko: %.dk
-          |\tdk check -e $$<
+          |rocq/%.invalid: rocq/%.dk $(STD_ROCQ)/encoding.lp $(LEO_ROCQ)/mapping.lp
+          |	@# LP tactics are elaborated away; executable tactic terms have no mapping.
+          |	@if sed '/^#REQUIRE /d' $< | grep -E '(^|[^[:alnum:]_])UserTactic\.' >/dev/null; then printf '%s\n' '$<: references an LP-only UserTactic declaration with no Rocq mapping.' >&2; exit 1; fi
+          |	cd rocq && $(EXPORT) --only-check-names $*.dk > $*.invalid
           |
-          |.PHONY: clean-dko
-          |clean-dko:
-          |\t-find . -name '*.dko' -delete
+          |rocq/invalid: $(DKFILES:%.dk=%.invalid)
+          |	@cat $^ | LC_ALL=C sort -u > $@
           |
-          |.PHONY: clean
-          |clean: clean-lpo clean-dk
+          |rocq/renaming.lp: rocq/invalid $(LEO_ROCQ)/renaming.lp $(STD_ROCQ)/renaming $(STD_ROCQ)/renaming.sed
+          |	@$(STD_ROCQ)/renaming < rocq/invalid > rocq/renaming-local.lp
+          |	@cat $(LEO_ROCQ)/renaming.lp rocq/renaming-local.lp | LC_ALL=C sort -u > $@
           |
-          |V := $$(LP:%.lp=%.v)
+          |$(VFILES): rocq/%.v: rocq/%.dk $(DKFILES) rocq/renaming.lp $(LEO_ROCQ)/mapping.lp $(STD_ROCQ)/encoding.lp $(CONFIG)
+          |	cd rocq && $(EXPORT) --requiring Leo.CNFReflection --use-notations --renaming renaming.lp $*.dk > $*.v.tmp
+          |	sed -e '/^Require Proof\.CNF\.$$/d' -e '/^Require Proof\.UserTactic\.$$/d' $(foreach module,$(STDMODULES),-e 's/^Require Proof\.$(module)\.$$/Require Lambdapi.$(module)./') $(foreach module,$(LEOMODULES),-e 's/^Require Proof\.$(module)\.$$/Require Leo.$(module)./') $@.tmp > $@
+          |	@rm $@.tmp
           |
-          |.PHONY: v
-          |v: $$(V)
+          |v: $(VFILES)
           |
-          |%.v: %.lp
-          |\tlambdapi export -o stt_coq --encoding encoding.lp --use-notations --mapping mappings.lp --requiring mappings $$< > $$@
+          |rocq/_CoqProject: $(CONFIG) $(VFILES)
+          |	@printf '%s\n' '-R $(STD_ROCQ) Lambdapi' '-R $(LEO_ROCQ) Leo' '-R . Proof' $(notdir $(VFILES)) > $@
           |
-          |.PHONY: clean-v
-          |clean-v: clean-vo
-          |\t-find . -name '*.v' -a ! -name mappings.v -delete
+          |rocq/rocq.mk: rocq/_CoqProject
+          |	cd rocq && $(ROCQ) makefile -f _CoqProject -o rocq.mk
           |
-          |.PHONY: clean-vo
-          |clean-vo:
-          |\t-find . -name '*.vo' -delete
+          |vo: rocq/rocq.mk
+          |	$(MAKE) -C rocq -f rocq.mk
+          |
+          |rocq: vo
+          |
+          |rocq-check: rocq
+          |	$(ROCQCHK) -R $(STD_ROCQ) Lambdapi -R $(LEO_ROCQ) Leo -R "$(abspath rocq)" Proof $(addprefix Proof.,$(basename $(notdir $(VFILES))))
+          |
+          |endif
           |""".stripMargin
 
 
@@ -622,72 +632,109 @@ object LPoutput {
   private def gdvTargetNameFromState(state: LocalState): String =
     lpEscapeName(tptpFormulaNameFromAnnotation(state.conjecture.annotation), state.signature, false)
 
-  def generateObjectDeclaartions(proof: modules.Proof, sig: LpSig): (StringBuilder, StringBuilder, StringBuilder, StringBuilder) = {
-
-    // add symbols of the user defined TPTP problem signature if necessary
-    val proofSymbols = symbolsInProof(proof)
+  private def exportedSignatureSymbols(proof: modules.Proof, proofSymbols: Set[Signature.Key], sig: Signature,
+                                       typeSkolems: Map[Signature.Key, TypeSkolemDefinitions.Prepared]): Vector[Signature.Key] = {
     val builtinSymbols = tptpConstMappings.leoBaseTy.keySet ++ tptpConstMappings.LeoConstants.keySet
-    val signatureSymbols = saturatedUserSignature(proofSymbols)(sig.orig).diff(builtinSymbols)
+    val roots = proofSymbols ++ typeSymbolsInProof(proof) ++ typeSkolems.keySet
+    val symbols = orderedUserSignature(roots, typeSkolems.view.mapValues(_.dependencies).toMap)(sig)
+    symbols.filterNot(builtinSymbols.contains)
+  }
 
+  private def kindToLpType(kind: Kind): LpType = kind match {
+    case Kind.TYPE => LpSet
+    case Kind.->(domain, codomain) => LpType.Arrow(kindToLpType(domain), kindToLpType(codomain))
+    case _ => throw new IllegalArgumentException(s"Unsupported type constructor kind for Lambdapi export: ${kind.pretty}")
+  }
+
+  private def needsPolymorphism(proofSymbols: Set[Signature.Key],
+                                signatureSymbols: Iterable[Signature.Key], sig: Signature): Boolean =
+    proofSymbols.contains(TyForall.key) || signatureSymbols.exists { key =>
+      val symbol = sig(key)
+      (symbol.hasType && symbol._ty.isPolyType) ||
+        (symbol.hasDefn && symbol._defn.symbols.contains(TyForall.key))
+    }
+
+  def generateObjectDeclaartions(proof: modules.Proof, sig: LpSig,
+                                transparentDefinitions: Boolean = true): (StringBuilder, StringBuilder, StringBuilder, StringBuilder) = {
+    val typeSkolems = prepareTypeSkolems(proof, sig, transparentDefinitions)
+    renderObjectDeclarations(proof, sig, exportedSignatureSymbols(proof, symbolsInProof(proof), sig.orig, typeSkolems),
+      transparentDefinitions, typeSkolems)
+  }
+
+  private def prepareTypeSkolems(proof: modules.Proof, sig: LpSig,
+                                 enabled: Boolean): Map[Signature.Key, TypeSkolemDefinitions.Prepared] =
+    if (enabled) TypeSkolemDefinitions.prepare(proof, sig).fold(
+      reason => throw new IllegalArgumentException(reason), identity)
+    else Map.empty
+
+  private def renderObjectDeclarations(proof: modules.Proof, sig: LpSig,
+                                       signatureSymbols: Seq[Signature.Key],
+                                       transparentDefinitions: Boolean,
+                                       typeSkolems: Map[Signature.Key, TypeSkolemDefinitions.Prepared]): (StringBuilder, StringBuilder, StringBuilder, StringBuilder) = {
     val numbers = numbersInProof(proof)
 
     val typeDecSB: mutable.StringBuilder = new StringBuilder()
     val skDecsSB: mutable.StringBuilder = new StringBuilder()
+    val skDefsSB: mutable.StringBuilder = new StringBuilder()
     val tacticSB: mutable.StringBuilder = new StringBuilder()
     val defSB: mutable.StringBuilder = new StringBuilder()
 
     // if necessary, add declarations of numbers
+    val signatureOptions = RenderOptions(false, false, monomorphic)
     if (numbers.nonEmpty) {
-      val intsSB: mutable.StringBuilder = new StringBuilder()
-
-      numbers foreach (num =>
-        num match {
-          case Integer(n) =>
-            Out.lp_debug_info(s"int $n")
-            val newDec = Stmt.Declaration(Name(nameInt(n)), Seq(), El(HolBaseTypes.Int))
-            intsSB.append(NewLpDatastructures.Renderer.stmt(newDec, sig, RenderOptions(false, !outputSingleFile, monomorphic)))
-          case _ => throw new Exception(s"Error in LP encoding: Trying to declare Numbers other than Ints") //todo
+      typeDecSB.append("// Numeric literals\n")
+      numbers.foreach { number =>
+        val (name, ty) = number match {
+          case Integer(n) => (nameInt(n), HolBaseTypes.Int)
+          case Rational(n, d) => (nameRational(n, d), HolBaseTypes.Rat)
+          case Real(w, d, e) => (nameReal(w, d, e), HolBaseTypes.Real)
+          case _ => throw new IllegalArgumentException(s"Unexpected numeric literal in LP signature: ${number.pretty}")
         }
-        )
-
-      if (intsSB.length() != 0){
-        typeDecSB.append("// Integers\n")
-        typeDecSB.append(intsSB)
-        typeDecSB.append("\n")
+        val declaration = Stmt.Declaration(Name(name), Seq.empty, El(ty))
+        typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
       }
-
+      typeDecSB.append("\n")
     }
 
+    lazy val occupiedTypeNames = sig.typeNames.valuesIterator.map(_.local.value).toSet
     signatureSymbols.foreach { key =>
       val symbol = sig.orig.apply(key)
-
+      val isSk = isPropSet(Signature.PropSkolemConstant, symbol.flag)
+      val emitDefinition = symbol.hasNonSelfReferentialDefn
       if (symbol.hasKind) {
-        val sName = sig.typeNames(symbol.key)
-        typeDecSB.append(NewLpDatastructures.Renderer.stmt(NewLpDatastructures.Stmt.Declaration((sName.local), Seq.empty, LpSet), sig, RenderOptions(false, false, monomorphic)))
+        val declaration = typeSkolems.get(key).fold[Stmt](
+          Stmt.Declaration(sig.typeNames(key).local, Seq.empty, kindToLpType(symbol._kind)))(_.definition)
+        typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
+      } else if (transparentDefinitions && emitDefinition && !isSk) {
+        val definition = DefEncoding.encTransparentDfn(key, sig)
+        typeDecSB.append(Renderer.stmt(definition, sig, signatureOptions))
       } else {
-        val sName = sig.termNames(symbol.key)
-        val isSk = isPropSet(Signature.PropSkolemConstant, symbol.flag)
         if (symbol.hasType) {
-          val typeDec = TypeEncoding.type2LP(symbol._ty)
-          if (isSk) skDecsSB.append(NewLpDatastructures.Renderer.stmt(NewLpDatastructures.Stmt.Declaration((sName.local), Seq.empty, El(typeDec)), sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
-          else typeDecSB.append(NewLpDatastructures.Renderer.stmt(NewLpDatastructures.Stmt.Declaration((sName.local), Seq.empty, El(typeDec)), sig, RenderOptions(false, false, monomorphic)))
+          val declaredType =
+            if (symbol._ty.isPolyType) LpType.ElScheme(TypeEncoding.polyType2LP(symbol._ty, occupiedTypeNames))
+            else El(TypeEncoding.type2LP(symbol._ty))
+          val declaration = Stmt.Declaration(sig.termNames(key).local, Seq.empty, declaredType)
+          if (isSk && !transparentDefinitions) skDecsSB.append(Renderer.stmt(declaration, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
+          else typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
         }
 
-        if (symbol.hasDefn) {
+        if (emitDefinition) {
           val defDec = DefEncoding.encDfn(key, sig, isSk)
-          if (isSk) skDecsSB.append(NewLpDatastructures.Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
-          else defSB.append(NewLpDatastructures.Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, false, monomorphic)))
+          if (isSk) skDefsSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
+          else defSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, false, monomorphic)))
         }
       }
     }
 
+    // A Skolem defining equality can mention other Skolem symbols.
+    skDecsSB.append(skDefsSB)
     (typeDecSB, skDecsSB, defSB, tacticSB)
   }
 
   def extractNecessaryFormulas(state: LocalState, gdv_mode: Boolean, gdvProofParam: Option[String] = None,
                                standaloneSubproofThreshold: Option[Int] = Some(defaultStandaloneSubproofThreshold),
                                splitAuxiliaryLemmas: Boolean = false) = {
-
+    val transparentDefinitions = !gdv_mode
 
     val proofFileSB: mutable.StringBuilder = new StringBuilder()
     val signatureFileSB: mutable.StringBuilder = new StringBuilder()
@@ -700,13 +747,10 @@ object LPoutput {
     val flagSt = new lpProofObject
 
     val sig0 = state.signature
-    val sig = LpSig.fromLeo(sig0)
+    val sig = LpSig.fromLeo(sig0, skolemsInSignature = !gdv_mode)
     val proof = state.proof
-
-    var tptpDefinedSymbols: Set[QName] = Set.empty
-    var additionalSymbols: Set[Signature.Key] = Set.empty
-    if ((sig.orig.allUserConstants intersect symbolsInProof(proof)).filter(key => !isPropSet(Signature.PropSkolemConstant, sig.orig(key).flag)).map(sig.orig.apply(_).hasDefn).contains(true)) flagSt.defRuleDefined = true
-
+    val typeSkolems = prepareTypeSkolems(proof, sig, !gdv_mode)
+    val proofSymbols = symbolsInProof(proof)
 
     // encode the clauses representing the steps
     val compressedProof = proof
@@ -729,7 +773,8 @@ object LPoutput {
     // the package's proposition abbreviation and common proof parameter.
     val occupiedNames = if (gdv_mode) Set.empty[String] else {
       sig.reserved ++ (sig.termNames.values ++ sig.typeNames.values).map(_.local.value) ++
-        proof.flatMap(step => ClauseEncoding.clause2LP(step.cl).metaVars.map(_.name.value)) ++
+        proof.iterator.filter(step => skolemDefinitionName(step, sig0).isEmpty)
+          .flatMap(step => ClauseEncoding.clause2LP(step.cl).metaVars.map(_.name.value)) ++
         proof.map(step => nameStep_new(step.id).local.value) ++
         // Legacy definition expansion and paramodulation introduce h/h1 in
         // helper proofs, we therefore exclude them here.
@@ -788,9 +833,9 @@ object LPoutput {
         val (newProofSteps, newInfo) = step2LP(step, sig, flagSt, infoForStep, references,
           useTypedIntroduction = useTypedIntroduction,
           standaloneSubproofThreshold = if (gdv_mode) None else standaloneSubproofThreshold,
-          enclosingNames = enclosingNames)
+          enclosingNames = enclosingNames,
+          transparentDefinitions = transparentDefinitions)
         identicalSteps ++= newInfo.identicalSteps
-        additionalSymbols = additionalSymbols ++ newInfo.additionalDefinedSymbols
         newProofSteps.foreach { result =>
           if (gdv_mode) {
             proofSteps = proofSteps :+ LpProofScript.Have(result.name, result.ty, result.body)
@@ -805,7 +850,9 @@ object LPoutput {
       }
     }
 
-    val (typeDecSB, skDecSB, defSB, tacticSB) = generateObjectDeclaartions(proof, sig)
+    val signatureSymbols = exportedSignatureSymbols(proof, proofSymbols, sig.orig, typeSkolems)
+    val requiresPolymorphism = needsPolymorphism(proofSymbols, signatureSymbols, sig.orig)
+    val (typeDecSB, skDecSB, defSB, tacticSB) = renderObjectDeclarations(proof, sig, signatureSymbols, transparentDefinitions, typeSkolems)
 
     val splitAuxiliary = splitAuxiliaryLemmas && !gdv_mode &&
       packageSteps.exists(_.auxiliaryLemmas.nonEmpty)
@@ -817,32 +864,6 @@ object LPoutput {
     proofFileSB.append(proofPrelude)
     if (splitAuxiliary) auxiliaryFileSB.append(proofPrelude)
 
-    // Generate declarations of symbols that are implicit in TPTP but not mapped to a Lambdapi encoding
-    /*
-    if (tptpDefinedSymbols.nonEmpty) {
-      Out.lp_debug_info(s"adding the following TPTPT defined symbols: ${tptpDefinedSymbols.map(_.local.value).mkString(", ")}")
-      var declareInts = false
-      val tptpSymbolsSB: mutable.StringBuilder = new StringBuilder()
-      tptpDefinedSymbols foreach { tptpSymbol =>
-        tptpSymbol match {
-          case LpTerm.TptpInt(_) =>
-            declareInts = true
-            val intDec = Stmt.Declaration(tptpSymbol.local,Seq(),LpType.El(HolBaseTypes.Int))
-            tptpSymbolsSB.append(Renderer.stmt(intDec,sig,RenderOptions(false,!outputSingleFile,monomorphic)))
-          case lpTptpOperator(name, ty, vars) =>
-            tptpSymbolsSB.append(lpTptpOperator(name, ty, vars).dec.pretty)
-          case _ => Out.lp_debug_info(s"LP-Encoding: Found TPTP defined symbol ${tptpSymbol.pretty(sig)}")
-        }
-      }
-      if (declareInts) {
-        val intDec = lpDeclaration(lpIntType, Seq(), lpSet)
-        Out.lp_debug_info(s"need to define ints: ${intDec.pretty}")
-        tptpSymbolsSB.insert(0, intDec.pretty)
-      }
-      signatureFileSB.append("// TPTP SYMBOL ENCODINGS /////////////////////////////////\n\n")
-      signatureFileSB.append(tptpSymbolsSB)
-    }
-    */
     if (typeDecSB.length != 0) {
       signatureFileSB.append("\n\n// OBJECT DECLARATIONS ///////////////////////////////////\n\n")
       signatureFileSB.append(typeDecSB)
@@ -880,38 +901,10 @@ object LPoutput {
       // Instanciate with the empty clause or introduce an additional step in case of a flex-flex clause
       val emptyClause = NewLpDatastructures.lpClauseInst(Seq(),Seq()).asMl//lpClause(Seq(), Seq(lpOlBot))
       val lastStep: LpTerm[Level.Meta] = proofSteps.last match {
-        //case lpHave(name, `emptyClause`, _, _) => lpConstantTerm(name)
         case LpProofScript.Have(name,`emptyClause`,_) => LpTerm.Const(SymRef.LP(QName.local(name.value)))
-        case LpProofScript.Have(name, flexFlex0, _) =>
-          //throw new Exception(s"flex flex clause!")
-          // transformation of flex-flex to bot necessary todo
+        case LpProofScript.Have(_, flexFlex0, _) =>
           Out.lp_debug_info(s"Transformation of flex-flex literal to bot necessary...")
-          val proofFun = LpType.Arrow(flexFlex0,LpType.Prf(LogicConst.Bot))//lpMlFunctionType(Seq(flexFlex0, lpOlBot.prf))
-          val flexFlexStepName = "flexflex_to_bot"
           throw new Exception(s"flex flex clause!, ${flexFlex0}")
-          LpTerm.Const(SymRef.LP(QName.local(name.value)))
-          /*
-          val (appliedflexFlexStepName, appliedStepName) = flexFlex0 match {
-            case LpType.Pi(binders, body) =>
-              val appliedVars = binders.map(bind => bind.ty match {
-                case Some(LpType.El(olT)) => ND.Inst.lpWitness(olT)
-                case _ => throw new Exception(s"encountered clause bindings with illegal format")
-              }
-            case lpClause(vars, lits) =>
-              val appliedVars = vars.map(var0 => lpWitness(isTermVar(var0).ty))
-              (lpFunctionApp(lpConstantTerm(flexFlexStepName), appliedVars), (lpFunctionApp(lpConstantTerm(name), appliedVars)))
-            case _ => (lpConstantTerm(flexFlexStepName), lpConstantTerm(name))
-          }
-          //throw new Exception(s"vars are ${variablesToApply.map(_.pretty)}")
-          val proofHave = lpHave(flexFlexStepName, proofFun, lpProofScript(Seq(lpProofScriptAdmit())))
-          proofSteps = proofSteps :+ proofHave
-          lpFunctionApp(appliedflexFlexStepName, Seq(appliedStepName))
-
-
-         */
-
-
-
         case _ => throw new Exception(s"in the encoding, the last step had an unexptected tactic: ${proofSteps.last}")
       }
       //proofSteps = proofSteps :+ lpRefine(lpFunctionApp(lastStep, Seq.empty))
@@ -988,7 +981,7 @@ object LPoutput {
     }
 
     val stepCounts = ProofStepCounts(packageSteps.size, packageSteps.count(_.admittedWholesale))
-    (proofFileSB, signatureFileSB, formulaeFileSB, auxiliaryFileSB, stepCounts)
+    (proofFileSB, signatureFileSB, formulaeFileSB, auxiliaryFileSB, stepCounts, requiresPolymorphism)
   }
 
   def outputLPFiles(state: LocalState, lpOutputPath0: String, nameLpOutputFolder: String,
@@ -996,7 +989,7 @@ object LPoutput {
 
     val lpOutputPath = if (outputSingleFile) Paths.get(lpOutputPath0) else Paths.get(lpOutputPath0).resolve(nameLpOutputFolder)
     val generationStartNanos = System.nanoTime()
-    val (proofFileSB, signatureFileSB, formulaeFileSB, auxiliaryFileSB, stepCounts) =
+    val (proofFileSB, signatureFileSB, formulaeFileSB, auxiliaryFileSB, stepCounts, requiresPolymorphism) =
       extractNecessaryFormulas(state, false, splitAuxiliaryLemmas = !outputSingleFile)
     val generationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - generationStartNanos)
     val problemName = problemFileName.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
@@ -1008,9 +1001,6 @@ object LPoutput {
       s"// proof_steps: ${stepCounts.total}",
       s"// admitted_steps: ${stepCounts.admitted}"
     ).mkString("", "\n", "\n\n")
-
-    val tempLibStr: String = if (customUserTacFile) s"${nameLpOutputFolder}.${nameTempFile}" else s"${nameLeoIIILPlib}.${leoSimpTacticFile}"
-
 
     // create a folder for the lambdapi package
     // Create the output directory if it doesn't exist
@@ -1027,19 +1017,13 @@ object LPoutput {
     Out.info("Writing the Lambdapi files")
 
     // todo: only require what we need
-    lazy val reqList = Seq("Stdlib.Set","Stdlib.Prop","Stdlib.Classic","Stdlib.FOL","Stdlib.HOL","Stdlib.Eq","Stdlib.Impred","Stdlib.FunExt","Stdlib.PropExt","Stdlib.Nat","Stdlib.Bool","Stdlib.List","Stdlib.String","Stdlib.Epsilon","Stdlib.Disj","Stdlib.Conj",calcRuleLibStr,permLibStr,tptpArithmeticLibStr)
-    lazy val reqString = reqList.map(s => s"require open $s;\n").mkString("")
+    lazy val reqList = Seq("Stdlib.Set","Stdlib.Prop","Stdlib.Classic","Stdlib.FOL","Stdlib.HOL","Stdlib.Eq","Stdlib.Impred","Stdlib.FunExt","Stdlib.PropExt","Stdlib.Nat","Stdlib.Bool","Stdlib.List","Stdlib.String","Stdlib.Epsilon","Stdlib.TypeEpsilon","Stdlib.Disj","Stdlib.Conj",calcRuleLibStr,permLibStr,tptpArithmeticLibStr)
+    lazy val reqString = (reqList ++ Option.when(requiresPolymorphism)("Stdlib.Polymorphism"))
+      .map(s => s"require open $s;\n").mkString("")
     var additions = ""
     val singleProof: mutable.StringBuilder = new StringBuilder()
 
-    if (!outputSingleFile) {
-      if (customUserTacFile){
-        val tempFilePath = lpOutputPath.resolve(s"$nameTempFile.lp")
-        val wholeTempLib = tempLibDeps + tempLib
-        Files.write(tempFilePath, wholeTempLib.getBytes(StandardCharsets.UTF_8))
-      }
-    } //else singleProof.append(tempLib)
-    additions = additions + s"require open $tempLibStr;\n"
+    additions = additions + s"require open $simpTacLibStr;\n"
     additions = additions + "require open Leo-III-lambdapi-lib.Miniscoping;\n"
 
     if (signatureFileSB.length != 0) {
@@ -1098,7 +1082,7 @@ object LPoutput {
   def proof2LP(state: LocalState):String = {
     val lpContextPlaceholder = "LAMBDAPI_CONTEXT"
     val reqString = s"require open Stdlib.Set Stdlib.Prop Stdlib.Classic Stdlib.FOL Stdlib.HOL Stdlib.Eq Stdlib.Impred Stdlib.FunExt Stdlib.PropExt Stdlib.Nat Stdlib.Bool Stdlib.List Stdlib.String Stdlib.Epsilon $calcRuleLibStr $simpTacLibStr $permLibStr $tptpArithmeticLibStr;\nrequire $lpContextPlaceholder.Signature as S;\nrequire $lpContextPlaceholder.Formulae as F \n\n;"
-    val (proofFileSB, _, _, _, _) = extractNecessaryFormulas(state, true)
+    val (proofFileSB, _, _, _, _, _) = extractNecessaryFormulas(state, true)
     proofFileSB.insert(0, cnfReflectionImport + reqString)
     val conjName = s"${state.conjecture.annotation.pretty.dropRight(1).split(",", 2)(1)}"
     val finalRule = lpRule(lpConstantTerm(s"$abbreviationFormulaeFile" + conjName), Seq.empty,lpConstantTerm(nameProofFile))
@@ -1108,7 +1092,7 @@ object LPoutput {
   }
   def proof2GDVLP(state: LocalState): String = {
     val targetFormulaName = gdvTargetNameFromState(state)
-    val (proofFileSB, _, _, _, _) = extractNecessaryFormulas(state, true, Some(gdvNegatedConjectureProofName))
+    val (proofFileSB, _, _, _, _, _) = extractNecessaryFormulas(state, true, Some(gdvNegatedConjectureProofName))
     proofFileSB.insert(0, s"$gdvRequireOpenLine\n$cnfReflectionImport")
 
     val sig = LpSig.fromLeo(state.signature)

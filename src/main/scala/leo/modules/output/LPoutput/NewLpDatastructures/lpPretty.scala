@@ -1,5 +1,6 @@
 package leo.modules.output.LPoutput.NewLpDatastructures
 
+import leo.datastructures.{Signature, isPropSet}
 import leo.modules.output.LPoutput.NewLpDatastructures.Stmt._
 import leo.modules.output.LPoutput.NewLpDatastructures.LpTerm._
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript._
@@ -68,7 +69,12 @@ object Renderer {
     case (Left(step), _) => proof(step, ro, sig)
     case (Right(script), index) =>
       // Reuse the legacy printer for nested proofs and the caller's symbol prefixes.
-      val rendered = script.pretty(PrettyConfig(ro.sigPrefix, ro.formulaPrefix))
+      val config = PrettyConfig(ro.sigPrefix, ro.formulaPrefix, Some((key, qualify) =>
+        qname(sig.typeNames(key), ro.copy(sigPrefix = ro.sigPrefix && qualify))), Some(name =>
+        if (sig.orig.exists(name) && isPropSet(Signature.PropSkolemConstant, sig.orig(name).flag))
+          qname(sig.termNames(sig.orig(name).key), ro)
+        else name))
+      val rendered = script.pretty(config)
       // Legacy fragments omit their final separator inside a local have.
       // Fragments need separators before subsequent fragments or top-level `end`.
       val needsSeparator = terminateLegacy || index < body.size - 1
@@ -104,15 +110,19 @@ object Renderer {
       }
       s"rewrite$sside$pat${renderTerm(rule, ro, sig)};"
     case Reflexivity => "reflexivity;"
-    case Simplify(ns,onlyBeta) =>
+    case Simplify(ns,onlyBeta,typeSymbols) =>
       val maybeRuleOff = if (onlyBeta) " rule off " else ""
-      s"simplify ${ns.map(_.value).mkString(" ")}$maybeRuleOff;"
+      val names = ns.map(_.value) ++ typeSymbols.map(typeName(_, ro, sig))
+      s"simplify ${names.mkString(" ")}$maybeRuleOff;"
     case Repeat(step) => s"repeat ${proof(step, ro, sig).stripSuffix(";")};"
+    case OrElse(first, second) =>
+      s"orelse ${proof(first, ro, sig).stripSuffix(";")} ${proof(second, ro, sig).stripSuffix(";")};"
     case Try(step) => s"try ${proof(step, ro, sig).stripSuffix(";")};"
     case Eval(tac) => s"eval ${renderTerm(tac, ro, sig)};"
     case Comment(com) => s"// $com;"
     case Admit => s"admit;"
     case Assume(vars) => s"assume ${vars.map(_.value).mkString(" ")};"
+    case SetType(name, value) => s"set ${name.value} ≔ ${olTy(value, ro, sig)};"
   }
   }
 
@@ -380,6 +390,7 @@ object Renderer {
   def ty(t: LpType, ro: RenderOptions, sig: LpSig): String = t match {
     case LpType.LpSet => "Set"
     case LpType.El(ol) => s"$elStr ${olTy(ol, ro, sig)}"
+    case LpType.ElScheme(scheme) => s"τₛ (${schemeTy(scheme, ro, sig)})"
     case LpType.Pi(bs, body) =>
       val b = bs.map {
         case `Var`(n, Some(t)) => s"(${n.value} : ${ty(t, ro, sig)})"
@@ -391,6 +402,14 @@ object Renderer {
     case LpType.Old(st) => st
   }
 
+  private def schemeTy(scheme: OlPolyType, ro: RenderOptions, sig: LpSig): String = scheme match {
+    case OlPolyType.LiftedMono(body) => s"↑ ${olTy(body, ro, sig)}"
+    case OlPolyType.TyQuant(binders, body) =>
+      binders.foldRight(s"↑ ${olTy(body, ro, sig)}") { (binder, tail) =>
+        s"`∀ₛ ${binder.name.value}, $tail"
+      }
+  }
+
   /**
     * Print encoded Object-level types
     *
@@ -400,10 +419,16 @@ object Renderer {
     * @return The type as a string
     * */
   private def olTy(ol: OlMonoType, ro: RenderOptions, sig: LpSig): String = ol match {
-    case OlMonoType.Base(SymRef.LP(qn)) => qname(qn, ro)
-    case OlMonoType.Base(SymRef.Leo(id)) => qname(sig.typeNames(id), ro)
+    case OlMonoType.Base(ref) => typeName(ref, ro, sig)
     case OlMonoType.TyVar(n) => n.value
     case OlMonoType.Fun(args) => s"(${args.map(olTy(_, ro, sig)).mkString(s" $tyConStr ")})"
+    case OlMonoType.TyApp(head, args) =>
+      (typeName(head, ro, sig) +: args.map(olTy(_, ro, sig))).mkString("(", " ", ")")
+  }
+
+  private def typeName(ref: SymRef, ro: RenderOptions, sig: LpSig): String = ref match {
+    case SymRef.LP(name) => qname(name, ro)
+    case SymRef.Leo(id) => qname(sig.typeNames(id), ro)
   }
 }
 

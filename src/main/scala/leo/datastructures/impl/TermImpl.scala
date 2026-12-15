@@ -92,36 +92,6 @@ protected[datastructures] sealed abstract class TermImpl(protected[TermImpl] var
   @inline final def fvi_symbolFreqOf(symbol: Signature.Key): Int = symbolMap.getOrElse(symbol, (0,0))._1
   @inline final def fvi_symbolDepthOf(symbol: Signature.Key): Int = symbolMap.getOrElse(symbol, (0,0))._2
 
-  final def hasBinder: Boolean = {
-    import leo.datastructures.Term.{:::>, Bound, Integer, Rational, Real, TypeLambda, ∙}
-    import leo.modules.HOLSignature.{!===, &, ===, Exists, Forall, Impl, Not, TyForall, |||}
-    @tailrec
-    def check(todo: List[Term]): Boolean = todo match {
-      case Nil => false
-      case term :: rest =>
-        term match {
-          case datastructures.Term.Symbol(_) | Term.Integer(_) | Rational(_, _) | Real(_, _, _) | Bound(_, _) => check(rest)
-          case Forall(_) => true
-          case Exists(_) => true
-          case TyForall(_) => true
-          case TypeLambda(_) => true
-          case _ :::> _ => true
-          case Not(t) => check(t :: rest)
-          case lt & rt => check(lt :: rt :: rest)
-          case lt ||| rt => check(lt :: rt :: rest)
-          case Impl(lt, rt) => check(lt :: rt :: rest)
-          case tl === tr => check(tl :: tr :: rest)
-          case tl !=== tr => check(tl :: tr :: rest)
-          case f ∙ args =>
-            val argsList: List[Term] = args.collect { case Left(a) => a }.toList
-            check(f :: argsList ::: rest)
-          case _ => check(rest)
-        }
-    }
-
-    check(this :: Nil)
-  }
-
   final lazy val numbers: Multiset[Term] = {
     import leo.datastructures.Term.{:::>, TypeLambda, ∙}
     import scala.annotation.tailrec
@@ -209,7 +179,7 @@ protected[impl] final case class Root(hd: Head, args: Spine) extends TermImpl {
     case Atom(key,_) if !symbs.contains(key) => {
       val meta = sig(key)
       if (meta.hasDefn && !meta._defn.symbols.contains(key) && !isPropSet(Signature.PropSkolemConstant, meta.flag)) {
-        mkRedex(meta._defn.δ_expand_upTo(symbs)(sig), args.δ_expand_upTo(symbs)(sig))
+        mkRedex(meta._defn.δ_expand_upTo(symbs)(using sig), args.δ_expand_upTo(symbs)(sig))
       } else {
         mkRoot(hd, args.δ_expand_upTo(symbs)(sig))
       }
@@ -217,25 +187,9 @@ protected[impl] final case class Root(hd: Head, args: Spine) extends TermImpl {
     case _ => mkRoot(hd, args.δ_expand_upTo(symbs)(sig))
   }
 
-  override def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term, Seq[Signature.Key]) = hd match {
-    case Atom(key, _) if !symbs.contains(key) => {
-      var expandedSymbols: Seq[Signature.Key] = Seq.empty
-      val meta = sig(key)
-      if (meta.hasDefn && !isPropSet(Signature.PropSkolemConstant, meta.flag)) {
-        val (expandedDef, expandedSymbolsDef) = meta._defn.δ_expand_andTrack_upTo(symbs)(sig)
-        val (expandedArgs, expandedSymbolsArgs) = args.δ_expand_andTrack_upTo(symbs)(sig)
-        (mkRedex(expandedDef, expandedArgs),expandedSymbolsDef ++ expandedSymbolsArgs :+ key)
-      } else {
-        val (expandedArgs, expandedSymbolsArgs) = args.δ_expand_andTrack_upTo(symbs)(sig)
-        (mkRoot(hd, expandedArgs),expandedSymbolsArgs)
-      }
-    }
-    case _ => (mkRoot(hd, args.δ_expand_upTo(symbs)(sig)),Seq.empty)
-  }
-
   // Queries on terms
   override def ty: Type = ty0(hd.ty, args)
-  @tailrec private[this] def ty0(funty: Type, s: Spine): Type = s match {
+  @tailrec private def ty0(funty: Type, s: Spine): Type = s match {
     case SNil => funty
     case App(s0,tail) => funty match {
       case (_ -> out) => ty0(out, tail)
@@ -252,6 +206,10 @@ protected[impl] final case class Root(hd: Head, args: Spine) extends TermImpl {
     case _ => args.fv
   }
   override lazy val tyFV: Set[Int] = args.tyFV union hd.ty.typeVars.map(BoundType.unapply(_).get)
+  override lazy val typeSymbols: Set[Signature.Key] = hd match {
+    case HeadClosure(_, _) => betaNormalize.typeSymbols
+    case _ => args.typeSymbols union hd.ty.symbols
+  }
   override def vars0(depth: Int): (Multiset[Int], Set[Int]) = hd match {
     case BoundIndex(_, idx) if idx > depth =>
       val argVars = args.vars0(depth)
@@ -423,16 +381,10 @@ protected[impl] case class Redex(body: Term, args: Spine) extends TermImpl {
   protected[impl] def flexHead0(depth: Int): Boolean = body.asInstanceOf[TermImpl].flexHead0(depth)
 
   // Handling def. expansion
-  final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(sig) || args.δ_expandable(sig)
-  final def δ_expand(rep: Int)(implicit sig: Signature): Redex = mkRedex(body.δ_expand(rep)(sig), args.δ_expand(rep)(sig))
-  final def δ_expand(implicit sig: Signature): Redex = mkRedex(body.δ_expand(sig), args.δ_expand(sig))
-  final def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term = mkRedex(body.δ_expand_upTo(symbs)(sig), args.δ_expand_upTo(symbs)(sig))
-
-  final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term, Seq[Signature.Key]) = {
-    val (expBody, expSymolsBody) = body.δ_expand_andTrack_upTo(symbs)(sig)
-    val (expArgs, expSymolsArgs) = args.δ_expand_andTrack_upTo(symbs)(sig)
-    (mkRedex(expBody, expArgs),expSymolsBody ++ expSymolsArgs)
-  }
+  final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(using sig) || args.δ_expandable(sig)
+  final def δ_expand(rep: Int)(implicit sig: Signature): Redex = mkRedex(body.δ_expand(rep)(using sig), args.δ_expand(rep)(sig))
+  final def δ_expand(implicit sig: Signature): Redex = mkRedex(body.δ_expand(using sig), args.δ_expand(sig))
+  final def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term = mkRedex(body.δ_expand_upTo(symbs)(using sig), args.δ_expand_upTo(symbs)(sig))
 
   // Queries on terms
   lazy val ty: Type = ty0(body.ty, args)
@@ -450,11 +402,12 @@ protected[impl] case class Redex(body: Term, args: Spine) extends TermImpl {
   }
   lazy val fv: Set[(Int, Type)] = body.fv union args.fv
   lazy val tyFV: Set[Int] = body.tyFV union args.tyFV
+  lazy val typeSymbols: Set[Signature.Key] = body.typeSymbols union args.typeSymbols
   def vars0(depth: Int): (Multiset[Int], Set[Int]) = {
     val bodyVars0 = body.asInstanceOf[TermImpl].vars0(depth)
     val argsVars0 = args.vars0(depth)
-    if (args.length == 0) (bodyVars0._1 sum argsVars0._1, argsVars0._2)
-    else  (bodyVars0._1 sum argsVars0._1, bodyVars0._2 union argsVars0._2)
+    if (args.length == 0) (bodyVars0._1 `sum` argsVars0._1, argsVars0._2)
+    else  (bodyVars0._1 `sum` argsVars0._1, bodyVars0._2 union argsVars0._2)
   }
 
   lazy val symbolMap: Map[Signature.Key, (Count, Depth)] = fuseSymbolMap(body.asInstanceOf[TermImpl].symbolMap, args.symbolMap.view.mapValues{case (c,d) => (c,d+1)}.toMap)
@@ -532,21 +485,16 @@ protected[impl] case class TermAbstr(typ: Type, body: Term) extends TermImpl {
   protected[impl] def flexHead0(depth: Int): Boolean = body.asInstanceOf[TermImpl].flexHead0(depth+1)
 
   // Handling def. expansion
-  final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(sig)
-  final def δ_expand(rep: Int)(implicit sig: Signature): TermImpl = mkTermAbstr(typ, body.δ_expand(rep)(sig))
-  final def δ_expand(implicit sig: Signature): TermImpl = mkTermAbstr(typ, body.δ_expand(sig))
-  final def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term = mkTermAbstr(typ, body.δ_expand_upTo(symbs)(sig))
-
-  final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term,Seq[Signature.Key]) = {
-    val (expBody, expSymolsBody) = body.δ_expand_andTrack_upTo(symbs)(sig)
-    (mkTermAbstr(typ, expBody),expSymolsBody)
-  }
-
+  final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(using sig)
+  final def δ_expand(rep: Int)(implicit sig: Signature): TermImpl = mkTermAbstr(typ, body.δ_expand(rep)(using sig))
+  final def δ_expand(implicit sig: Signature): TermImpl = mkTermAbstr(typ, body.δ_expand(using sig))
+  final def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term = mkTermAbstr(typ, body.δ_expand_upTo(symbs)(using sig))
 
   // Queries on terms
   lazy val ty: Type = typ ->: body.ty
   lazy val fv: Set[(Int, Type)] = body.fv.map{case (i,t) => (i-1,t)}.filter(_._1 > 0)
   lazy val tyFV: Set[Int] = typ.typeVars.map(BoundType.unapply(_).get) union body.tyFV
+  lazy val typeSymbols: Set[Signature.Key] = typ.symbols union body.typeSymbols
   def vars0(depth: Int): (Multiset[Int],Set[Int]) = body.asInstanceOf[TermImpl].vars0(depth+1)
   lazy val symbolMap: Map[Signature.Key, (Count, Depth)] = body.asInstanceOf[TermImpl].symbolMap.view.mapValues {case (c,d) => (c,d+1)}.toMap
   lazy val headSymbol = body.headSymbol
@@ -655,20 +603,16 @@ protected[impl] case class TypeAbstr(body: Term) extends TermImpl {
   protected[impl] def flexHead0(depth: Int): Boolean = body.asInstanceOf[TermImpl].flexHead0(depth)
 
   // Handling def. expansion
-  final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(sig)
-  final def δ_expand(rep: Int)(implicit sig: Signature): TermImpl = mkTypeAbstr(body.δ_expand(rep)(sig))
-  final def δ_expand(implicit sig: Signature): TermImpl = mkTypeAbstr(body.δ_expand(sig))
-  final def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term = mkTypeAbstr(body.δ_expand_upTo(symbs)(sig))
-
-  final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term,Seq[Signature.Key]) = {
-    val (expBody, expSymolsBody) = body.δ_expand_andTrack_upTo(symbs)(sig)
-    (mkTypeAbstr(expBody), expSymolsBody)
-  }
+  final def δ_expandable(implicit sig: Signature): Boolean = body.δ_expandable(using sig)
+  final def δ_expand(rep: Int)(implicit sig: Signature): TermImpl = mkTypeAbstr(body.δ_expand(rep)(using sig))
+  final def δ_expand(implicit sig: Signature): TermImpl = mkTypeAbstr(body.δ_expand(using sig))
+  final def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term = mkTypeAbstr(body.δ_expand_upTo(symbs)(using sig))
 
   // Queries on terms
   lazy val ty: Type = mkPolyType(body.ty)
   lazy val fv: Set[(Int, Type)] = body.fv
   lazy val tyFV: Set[Int] = body.tyFV.map(_ - 1).filter(_ > 0)
+  lazy val typeSymbols: Set[Signature.Key] = body.typeSymbols
   def vars0(depth: Int): (Multiset[Int],Set[Int]) = body.asInstanceOf[TermImpl].vars0(depth)
   lazy val symbolMap: Map[Signature.Key, (Count, Depth)] = body.asInstanceOf[TermImpl].symbolMap.view.mapValues {case (c,d) => (c,d+1)}.toMap
   lazy val headSymbol = body.headSymbol
@@ -725,8 +669,6 @@ protected[impl] case class TermClos(term: Term, σ: (Subst, Subst)) extends Term
   def δ_expand(implicit sig: Signature) = ???
   def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term = ???
 
-  def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term,Seq[Signature.Key]) = ???
-
   /* Every query below used to beta-normalise the closure afresh: applying the
    * substitution, inserting the result into the shared term bank, and throwing
    * it away again.  A closure is a term and a substitution, both immutable, so
@@ -737,12 +679,13 @@ protected[impl] case class TermClos(term: Term, σ: (Subst, Subst)) extends Term
    * into the arguments of a term whose head is a bound variable: symbolMap is
    * one of these queries, and the orderings that choose the given clause ask
    * for it constantly. */
-  private[this] lazy val betaNF: TermImpl = betaNormalize.asInstanceOf[TermImpl]
+  private lazy val betaNF: TermImpl = betaNormalize.asInstanceOf[TermImpl]
 
   // Queries on terms
   final def ty = term.ty
   final def fv: Set[(Int, Type)] = betaNF.fv
   final def tyFV: Set[Int] = betaNF.tyFV
+  final def typeSymbols: Set[Signature.Key] = betaNF.typeSymbols
   def vars0(depth: Int): (Multiset[Int], Set[Int]) = betaNF.vars0(depth)
   final def symbolMap: Map[Signature.Key, (Count, Depth)] = betaNF.symbolMap
   final def headSymbol = betaNF.headSymbol
@@ -840,12 +783,12 @@ protected[impl] final case class Atom(id: Signature.Key, ty: Type) extends Head 
   override def defExpand(rep: Int)(sig: Signature): Term = if (rep == 0) TermImpl.headToTerm(this)
   else if (rep > 0) {
     val meta = sig(id)
-    if (meta.hasDefn) meta._defn.δ_expand(rep-1)(sig)
+    if (meta.hasDefn) meta._defn.δ_expand(rep-1)(using sig)
     else TermImpl.headToTerm(this)
   } else {
     //rep  < 0
     val meta = sig(id)
-    if (meta.hasDefn) meta._defn.δ_expand(rep)(sig)
+    if (meta.hasDefn) meta._defn.δ_expand(rep)(using sig)
     else TermImpl.headToTerm(this)
   }
   override def defExpand(sig: Signature): Term = defExpand(-1)(sig)
@@ -964,12 +907,11 @@ protected[impl] sealed abstract class Spine extends Pretty with Prettier {
   def δ_expand(sig: Signature): Spine
   def δ_expand_upTo(symbs: Set[Signature.Key])(sig: Signature): Spine
 
-  def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature): (Spine, Seq[Signature.Key])
-
   // Queries
   def length: Int
   def fv: Set[(Int, Type)]
   def tyFV: Set[Int]
+  def typeSymbols: Set[Signature.Key]
   def vars0(depth: Int): (Multiset[Int], Set[Int])
   def symbolMap: Map[Signature.Key, (Int, Int)]
   def asTerms: Seq[Either[Term, Type]]
@@ -1019,11 +961,10 @@ protected[impl] case object SNil extends Spine {
   @inline final def δ_expand(sig: Signature) = SNil
   @inline final def δ_expand_upTo(symbs: Set[Signature.Key])(sig: Signature) = SNil
 
-  @inline final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature) = (SNil, Seq.empty)
-
   // Queries
   final val fv: Set[(Int, Type)] = Set.empty
   final val tyFV: Set[Int] = Set.empty
+  final val typeSymbols: Set[Signature.Key] = Set.empty
   def vars0(depth: Int): (Multiset[Int], Set[Int]) = (Multiset.empty, Set.empty)
   final val symbolMap: Map[Signature.Key, (Int, Int)] = Map.empty
   final val length = 0
@@ -1085,24 +1026,19 @@ protected[impl] case class App(hd: Term, tail: Spine) extends Spine {
   def etaContract: Spine = App(hd.asInstanceOf[TermImpl].etaContract0, tail.etaContract)
 
   // Handling def. expansion
-  @inline final def δ_expandable(sig: Signature): Boolean = hd.δ_expandable(sig) || tail.δ_expandable(sig)
-  @inline final def δ_expand(rep: Int)(sig: Signature): Spine = cons(Left(hd.δ_expand(rep)(sig)), tail.δ_expand(rep)(sig))
-  @inline final def δ_expand(sig: Signature): Spine = cons(Left(hd.δ_expand(sig)), tail.δ_expand(sig))
-  @inline final def δ_expand_upTo(symbs: Set[Signature.Key])(sig: Signature): Spine = cons(Left(hd.δ_expand_upTo(symbs)(sig)), tail.δ_expand_upTo(symbs)(sig))
-
-  @inline final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature): (Spine, Seq[Signature.Key]) = {
-    val (expHd, expSymolsHd) = hd.δ_expand_andTrack_upTo(symbs)(sig)
-    val (expTail, expSymbolsTail) = tail.δ_expand_andTrack_upTo(symbs)(sig)
-    (cons(Left(expHd), expTail), expSymolsHd ++ expSymbolsTail)
-  }
+  @inline final def δ_expandable(sig: Signature): Boolean = hd.δ_expandable(using sig) || tail.δ_expandable(sig)
+  @inline final def δ_expand(rep: Int)(sig: Signature): Spine = cons(Left(hd.δ_expand(rep)(using sig)), tail.δ_expand(rep)(sig))
+  @inline final def δ_expand(sig: Signature): Spine = cons(Left(hd.δ_expand(using sig)), tail.δ_expand(sig))
+  @inline final def δ_expand_upTo(symbs: Set[Signature.Key])(sig: Signature): Spine = cons(Left(hd.δ_expand_upTo(symbs)(using sig)), tail.δ_expand_upTo(symbs)(sig))
 
   // Queries
   lazy val fv: Set[(Int, Type)] = hd.fv union tail.fv
   lazy val tyFV: Set[Int] = hd.tyFV union tail.tyFV
+  lazy val typeSymbols: Set[Signature.Key] = hd.typeSymbols union tail.typeSymbols
   def vars0(depth: Int): (Multiset[Int], Set[Int]) = {
     val headVars = hd.asInstanceOf[TermImpl].vars0(depth)
     val tailVars = tail.vars0(depth)
-    (headVars._1 sum tailVars._1, headVars._2 union tailVars._2)
+    (headVars._1 `sum` tailVars._1, headVars._2 union tailVars._2)
   }
   lazy val symbolMap: Map[Signature.Key, (Int, Int)] = hd.asInstanceOf[TermImpl].fuseSymbolMap(hd.asInstanceOf[TermImpl].symbolMap, tail.symbolMap)
   lazy val length: Int = 1 + tail.length
@@ -1175,14 +1111,10 @@ protected[impl] case class TyApp(hd: Type, tail: Spine) extends Spine {
   @inline final def δ_expand(sig: Signature): Spine = cons(Right(hd), tail.δ_expand(sig))
   @inline final def δ_expand_upTo(symbs: Set[Signature.Key])(sig: Signature): Spine = cons(Right(hd), tail.δ_expand_upTo(symbs)(sig))
 
-  @inline final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature): (Spine,Seq[Signature.Key]) = {
-    val (expTail, expSymbolsTail) = tail.δ_expand_andTrack_upTo(symbs)(sig)
-    (cons(Right(hd), expTail), expSymbolsTail)
-  }
-
   // Queries
   lazy val fv: Set[(Int, Type)] = tail.fv
   lazy val tyFV: Set[Int] = tail.tyFV union hd.typeVars.map(BoundType.unapply(_).get)
+  lazy val typeSymbols: Set[Signature.Key] = tail.typeSymbols union hd.symbols
   def vars0(depth: Int): (Multiset[Int], Set[Int]) = tail.vars0(depth)
   lazy val symbolMap: Map[Signature.Key, (Int, Int)] = tail.symbolMap
   lazy val length: Int = 1 + tail.length
@@ -1245,12 +1177,10 @@ protected[impl] case class SpineClos(sp: Spine, s: (Subst, Subst)) extends Spine
   final def δ_expand(rep: Int)(sig: Signature) = ???
   final def δ_expand(sig: Signature) = ???
   final def δ_expand_upTo(symbs: Set[Signature.Key])(sig: Signature) = ???
-
-  final def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(sig: Signature) = ???
-
   // Queries
   lazy val fv: Set[(Int, Type)] = ???
   lazy val tyFV: Set[Int] = ???
+  lazy val typeSymbols: Set[Signature.Key] = normalize(s._1,s._2).typeSymbols
   def vars0(depth: Int): (Multiset[Int], Set[Int]) = ???
   lazy val symbolMap: Map[Signature.Key, (Int, Int)] = normalize(s._1,s._2).symbolMap
   lazy val length = sp.length

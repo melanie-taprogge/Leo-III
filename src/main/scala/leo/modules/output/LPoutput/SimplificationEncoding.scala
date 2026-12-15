@@ -1,5 +1,8 @@
 package leo.modules.output.LPoutput
 
+import leo.datastructures.{Literal, Signature}
+import leo.modules.HOLSignature.{HOLDifference, HOLGreater, HOLGreaterEq, HOLLessEq}
+import leo.modules.output.LPoutput.NewLpDatastructures._
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 
 /**
@@ -11,6 +14,20 @@ import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 //todo: encode proofs properly
 
 object SimplificationEncoding {
+
+  private val arithmeticSimpRuleHeads: Set[Signature.Key] = Set(
+    HOLDifference.key,
+    HOLLessEq.key,
+    HOLGreater.key,
+    HOLGreaterEq.key
+  )
+
+  private def literalContainsArithmeticSimpHead(lit: Literal): Boolean =
+    lit.left.symbols.distinct.exists(arithmeticSimpRuleHeads) ||
+      lit.right.symbols.distinct.exists(arithmeticSimpRuleHeads)
+
+  def simplificationNeedsArithmeticTactic(before: Seq[Literal], after: Seq[Literal]): Boolean =
+    (before.iterator ++ after.iterator).exists(literalContainsArithmeticSimpHead)
 
   val allSimpRulesTermName = lpConstantTerm("applyAllSimplifications")
   val allSimpRulesWithArithmeticTermName = lpConstantTerm("applyAllSimplificationsWithArithmatic")
@@ -27,12 +44,38 @@ object SimplificationEncoding {
   // tactic involving simplification and eta expansion
 
   val rwEtaTac = lpRewrite(None,etaExpTermName,true)
-  def constructSimpTac(tacticName: lpEval) = lpRepeat(lpOrElse(tacticName,lpOrElse(lpTacSimplify(true),rwEtaTac)))
+
+  private val closeSimpGoalTac = {
+    val hypothesis = lpUntypedVar(lpConstantTerm("openSimpGoal"))
+    lpRefine(lpLambdaTerm(Seq(hypothesis), hypothesis))
+  }
+
+  // Try identity closure only after simplification and eta expansion. On a
+  // quantified goal, an earlier lambda refinement can leave typing constraints
+  // instead of failing, preventing orelse from reaching the eta alternative.
+  // Keep closure inside repeat so it cannot act on an enclosing proof goal
+  // after another alternative has already finished the local implication.
+  def constructSimpTac(tacticName: lpEval) =
+    lpRepeat(lpOrElse(tacticName,
+      lpOrElse(lpTacSimplify(true), lpOrElse(rwEtaTac, closeSimpGoalTac))))
 
   val allSimpRuleTactic = constructSimpTac(allSimpRuleOnceApplicationStep)
   val allSimpRuleWithArithmaticTactic = constructSimpTac(allSimpWithArithmeticOnceRuleApplicationStep)
   
   
+  /** New-AST form of constructSimpTac, with the same fallback and closure order. */
+  def simplificationTactic(useArithmeticTactic: Boolean): LpProofScript = {
+    import LpProofScript._
+    val tacticName = if (useArithmeticTactic) allSimpRulesWithArithmeticOnceTermName.name
+      else allSimpRulesOnceTermName.name
+    val tactic = LpTerm.Const[Level.Meta](SymRef.LP(QName.local(tacticName)))
+    val eta = LpTerm.Const[Level.Meta](SymRef.LP(QName.local(etaExpTermName.name)))
+    val hypothesis = Name("openSimpGoal")
+    val identity = LpTerm.Lam[Level.Obj]((hypothesis, None), LpTerm.Var[Level.Obj](hypothesis, None))
+    Repeat(OrElse(Eval(tactic), OrElse(Simplify(onlyBeta = true),
+      OrElse(Rewrite(None, eta, Side.Left), Refine(LpTerm.Obj(identity))))))
+  }
+
   // Idempotence and Contradiction for ∧ and ∨
 
   // 6
@@ -67,7 +110,7 @@ object SimplificationEncoding {
   // 20
   /** Rule (T : Set) (x : τ T): (π ((x = x) = ⊤)) */
   case object lpSimp_eq_idem extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("=_refl")
+    override def name: lpConstantTerm = lpConstantTerm("refl=⊤")
     def instanciate(ty: lpOlType, term: Option[lpOlTerm]): lpFunctionApp = {
       val args = if (term.isDefined) Seq(ty, term.get) else Seq(ty)
       lpFunctionApp(name, args)
@@ -77,7 +120,7 @@ object SimplificationEncoding {
   // 21
   /** Rule (T : Set) (x : τ T): π (¬ (x = x) = ⊥) */
   case object lpSimp_negEq_idem extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬=_irrefl")
+    override def name: lpConstantTerm = lpConstantTerm("¬refl=⊥")
 
     def instanciate(ty: lpOlType, term: Option[lpOlTerm]):lpFunctionApp ={
       val args = if (term.isDefined) Seq(ty, term.get) else Seq(ty)
@@ -100,7 +143,7 @@ object SimplificationEncoding {
   // 24
   /** Rule (x : τ o): π (¬(x = ⊤) = ¬ x) */
   case object lpSimp_negEqTop extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬=⊤")
+    override def name: lpConstantTerm = lpConstantTerm("≠⊤")
 
     def origLit(x0: lpOlTerm): (lpOlTerm, lpOlTerm, lpOlTerm) = (lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype.lift2Poly, x0, lpOlTop)), x0, lpOlTop)
 
@@ -123,7 +166,7 @@ object SimplificationEncoding {
   // 28
   /** Rule (x : τ o): π (¬ (x = ⊥) = x) */
   case object lpSimp_negEqBot extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬=⊥")
+    override def name: lpConstantTerm = lpConstantTerm("≠⊥")
     
   }
 
@@ -132,7 +175,7 @@ object SimplificationEncoding {
   // 30
   /** Rule (x : τ o): π ((¬ x = ⊤) = ¬ x) */
   case object lpSimp_notEqTop extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("neg=⊤")
+    override def name: lpConstantTerm = lpConstantTerm("=⊤")
 
     def origLit(x0: lpOlTerm): (lpOlTerm, lpOlTerm, lpOlTerm) = (lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype.lift2Poly, lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop), lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop)
 
@@ -141,7 +184,7 @@ object SimplificationEncoding {
   // 32
   /** Rule (x : τ o): π (¬(¬ x = ⊤) = x) */
   case object lpSimp_negNotEqTop extends lpNameRef {
-    override def name: lpConstantTerm = lpConstantTerm("¬neg=⊤")
+    override def name: lpConstantTerm = lpConstantTerm("¬≠⊤")
 
     def origLit(x0: lpOlTerm): (lpOlTerm, lpOlTerm, lpOlTerm) = (lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype.lift2Poly, lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop)), lpOlUnaryConnectiveTerm(lpNot, x0), lpOlTop)
   }
@@ -150,7 +193,7 @@ object SimplificationEncoding {
   /** Rule (x : τ o):π (¬(¬ x = ⊥) = ¬ x) */
   case object lpSimp_negNotEqBot extends lpNameRef {
     // π (¬(¬ x = ⊥) = ¬ x)
-    override def name: lpConstantTerm = lpConstantTerm("¬neg=⊥")
+    override def name: lpConstantTerm = lpConstantTerm("¬≠⊥")
     
   }
 

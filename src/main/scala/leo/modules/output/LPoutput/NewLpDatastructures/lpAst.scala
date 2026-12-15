@@ -57,6 +57,8 @@ object LpType {
   case object LpSet extends LpType
   /** encoded HOL Types as ML Types */
   final case class El(ol: OlMonoType) extends LpType
+  /** Interpretation of a prenex HOL type scheme. */
+  final case class ElScheme(scheme: OlPolyType) extends LpType
   /** HOL propositions as ML Types */
   final case class Prf(tm: LpTerm[Level.Obj]) extends LpType
   /** Dependant types */
@@ -167,9 +169,12 @@ object LpProofScript {
     * @param unfold Only unfold specific symbols
     * @param onlyBeta Only ß-reduce, do not apply rewrite rules
     * */
-  final case class Simplify(unfold: Seq[Name] = Seq.empty, onlyBeta: Boolean = false) extends LpProofScript
+  final case class Simplify(unfold: Seq[Name] = Seq.empty, onlyBeta: Boolean = false,
+                            unfoldTypeSymbols: Seq[SymRef] = Seq.empty) extends LpProofScript
   /** Repeat a given tactic until the goal is resolved or does not change anymore */
   final case class Repeat(step: LpProofScript) extends LpProofScript
+  /** Try the second tactic only if the first fails. */
+  final case class OrElse(first: LpProofScript, second: LpProofScript) extends LpProofScript
   /** Evaluate a tactic defined in the term language of Lambdapi */
   final case class Eval(tactic: LpTerm[Level.Meta]) extends LpProofScript
 
@@ -179,6 +184,8 @@ object LpProofScript {
   final case object Admit extends LpProofScript
   /** Instantiate the dependant types/ the arguments of function types of the current goals with variables */
   final case class Assume(MetaVars: Seq[Name]) extends LpProofScript
+  /** Define a local HOL type alias in the current proof context. */
+  final case class SetType(name: Name, value: OlMonoType) extends LpProofScript
 
   // ** Misc
   /** Add a comment in the proof-script */
@@ -249,6 +256,8 @@ object LogicConst {
   val cImp:LpTerm.Const[Level.Obj] = LpTerm.Const[Level.Obj](impN)
   val cEq:LpTerm.Const[Level.Obj]  = LpTerm.Const[Level.Obj](eqN)
   val cAll:LpTerm.Const[Level.Obj] = LpTerm.Const[Level.Obj](allN)
+  val cTypeForall: LpTerm.Const[Level.Obj] = LpTerm.Const[Level.Obj](SymRef.LP(QName.local("∀ₚ")))
+  val cTypeChoice: LpTerm.Const[Level.Meta] = LpTerm.Const[Level.Meta](SymRef.LP(QName.local(lpEncSig.typeChoiceStr)))
   val cEx:LpTerm.Const[Level.Obj]  = LpTerm.Const[Level.Obj](exN)
   val cCh:LpTerm.Const[Level.Obj]  = LpTerm.Const[Level.Obj](chN)
 
@@ -336,6 +345,12 @@ object LogicConst {
         Some(((n, bty), body))
       case _ => None
     }
+  }
+
+  /** Universal quantification over a type. */
+  object TypeForall {
+    def apply(name: Name, body: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+      LpTerm.App(cTypeForall, Seq(E(LpTerm.Lam(name -> Some(LpType.LpSet), body))))
   }
 
   /** Existential quantification */

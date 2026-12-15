@@ -3,7 +3,6 @@ package leo.modules.output.LPoutput
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 import leo.modules.output.LPoutput.SimplificationEncoding._
 import leo.Out
-import leo.modules.output.LPoutput.lpInferenceRuleEncoding.metaPermutation
 
 /**
   * Representations of the accessory rules
@@ -44,10 +43,10 @@ object AccessoryRules {
     }
   }
 
-  def flipStep(litCount: Int, clauseLen: Int, pol: Boolean, eqType: lpOlType, embedInPattern: Option[lpOlTerm => lpOlTerm] = None): lpRewrite = {
+  def flipStep(litCount: Int, clauseLen: Int, pol: Boolean, embedInPattern: Option[lpOlTerm => lpOlTerm] = None): lpRewrite = {
     val rewritePatternEq = generateClausePattern(Seq(litCount), clauseLen, pol)
     val pattern = if (!embedInPattern.isDefined) rewritePatternEq else embedInPattern.get(rewritePatternEq)
-    lpRewrite(Some(lpRewritePattern(pattern)), lpFunctionApp(flipLiteral.name, Seq.empty, Seq(eqType)))
+    lpRewrite(Some(lpRewritePattern(pattern)), flipLiteral.name)
   }
 
   def extractSides(lit0:lpOlTerm):(Option[lpOlTerm], Option[lpOlTerm], Option[lpOlType], Boolean, Boolean)={
@@ -60,15 +59,6 @@ object AccessoryRules {
       case lpOlTypedBinaryConnectiveTerm(`lpEq`, ty, lhs, rhs) => (Some(lhs), Some(rhs), Some(ty), true, true)
       case _ => (Some(lit0), None, None, true, false)
     }
-  }
-  def isFlippedVersion(lit0: lpOlTerm, lit1: lpOlTerm, litCount: Int, clauseLen: Int): (Option[lpRewrite]) = {
-    val (lhs0, rhs0, ty0, pol0, eq0) = extractSides(lit0)
-    val (lhs1, rhs1, _, pol1, eq1) = extractSides(lit1)
-    if ((eq0 == eq1) && (pol0 == pol1) && (rhs0 == lhs1) && (lhs0 == rhs1)) {
-      val rewriteStep = flipStep(litCount,clauseLen,pol0,ty0.get)
-      Some(rewriteStep)
-    }
-    else None
   }
 
   // todo: restructure to use lpLiterl as input
@@ -88,7 +78,7 @@ object AccessoryRules {
     val rewritePattern = Some(lpRewritePattern(embclausePattern))
 
     def flipRewriteStep(pol: Boolean, eqType: lpOlType): lpProofScriptStep = {
-      val ordinaryRewrite = flipStep(litCount, clauseLen, pol, eqType, embedInPattern)
+      val ordinaryRewrite = flipStep(litCount, clauseLen, pol, embedInPattern)
       // Unfolding ⤳d only helps for functional equality and fails if no dependent arrow is present.
       if (useFallback && eqType.isInstanceOf[lpOlFunctionType]) {
         lpRewriteWithDepArrowFallback(ordinaryRewrite.rewritePattern0, ordinaryRewrite.rewriteTerm, ordinaryRewrite.rwRhs)
@@ -184,7 +174,7 @@ object AccessoryRules {
       Out.lp_debug_info(s"Transformation from non-equational to equational form neccesary...")
       Out.lp_debug_info(s"lhs0: ${lhs0.get.pretty}, lhs1: ${lhs1.get.pretty}, rhs1: ${rhs1.get.pretty},")
       // analogous to the previous case
-      if ((Seq(lhs1, rhs1).contains(lhs0) || Seq(lhs1.get, rhs1.get).contains(lpOlUnaryConnectiveTerm(lpNot, lhs0.get))) && (Seq(lhs1, rhs1).contains(Some(lpOlBot)) || Seq(lhs1, rhs1).contains(Some(lpOlTop)))) {
+      if ((Seq(lhs1, rhs1).exists(x => alphaEquivalent(x,lhs0)) || Seq(lhs1.get, rhs1.get).contains(lpOlUnaryConnectiveTerm(lpNot, lhs0.get))) && (Seq(lhs1, rhs1).contains(Some(lpOlBot)) || Seq(lhs1, rhs1).contains(Some(lpOlTop)))) {
 
         // detect if we need to swap sides
         flip = (lhs0 == rhs1) // alphaEquivalent(lhs0.get, rhs1.get)
@@ -296,7 +286,7 @@ object AccessoryRules {
           case (lpOlUnaryConnectiveTerm(`lpNot`, `lpOlTop`), `lpOlBot`) =>
             allSteps = allSteps :+ lpRewrite(rewritePattern, lpFunctionApp(lpSimp_negTop.name, Seq()))
             true
-          case _ => throw new Exception(s"Unable to transform ${lit0.pretty} to ${lit1.pretty}")
+          case _ => return (Seq.empty, false)
         }
         // ... or one is a double negation of the other todo
       }
@@ -330,19 +320,4 @@ object AccessoryRules {
       else lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, T0, y0, x0))
     }
   }
-
-  ////////////////////////////////////////////////////////////////
-  ////////// Literal level transformations
-  ////////////////////////////////////////////////////////////////
-
-
-  def containsLpLits(literals0: Seq[lpOlTerm], literals1: Seq[lpOlTerm]):Boolean = {
-    literals0.forall(literals1.contains)
-  }
-
-  def permutationStepSkript(literals0: Seq[lpOlTerm], literals1: Seq[lpOlTerm],before:lpTerm)={
-    val permutation = literals0.map(item => literals1.indexOf(item))
-    metaPermutation.instanciate(permutation,literals0,before)
-  }
-
 }

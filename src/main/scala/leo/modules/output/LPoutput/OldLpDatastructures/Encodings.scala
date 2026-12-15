@@ -5,6 +5,7 @@ import leo.datastructures.Type._
 import leo.datastructures._
 import leo.modules.HOLSignature._
 import leo.modules.output.LPoutput.LPoutput.abbreviationSignatureFile
+import leo.modules.output.LPoutput.NewLpDatastructures.nameGeneration.{nameRational, nameReal}
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
 import leo.modules.output.LPoutput.{applyPartiallyAppliedConnective, lpEscapeName, lpEscapeTerm}
 import leo.modules.output.ToTHF.{collectChoice, collectForallTys}
@@ -101,21 +102,12 @@ object Encodings {
         }
         else if (tptpDefinedTypeMap.keySet.contains(baseType)){
           tptpDefinedTypeMap(baseType)
-        }else{
-          //val lpSafeName = lpEscapeName(sig(id).name, sig, false)
-          //val prefixedSafeName = if (prefix) s"${abbreviationSignatureFile}$lpSafeName" else lpSafeName
-          //(lpOlUserDefinedType(prefixedSafeName))
-          val lpSafeName = lpEscapeName(sig(id).name,sig,prefix)
-          (lpOlUserDefinedType(lpSafeName))
+        } else {
+          lpOlNamedType(id, lpEscapeName(baseType, sig, prefix), prefix)
         }
       case ComposedType(id, args) =>
-        var encArgs: Seq[lpType] = Seq.empty
-        args foreach{arg =>
-          val encArg = type2LP(arg,sig, prefix)
-          encArgs = encArgs :+ encArg
-        }
-        throw new Exception(s"attempting to encode composed Type, this was never tested! \ninput was ${ty.pretty}\noutput would be ${lpOlMonoComposedType(lpConstantTerm(lpEscapeName(sig(id).name,sig)),encArgs).pretty}")
-        (lpOlMonoComposedType(lpConstantTerm(sig(id).name),encArgs))
+        val constructor = lpOlNamedType(id, sig(id).name, prefix)
+        lpOlMonoComposedType(constructor, args.map(type2LP(_, sig, prefix)))
       case BoundType(scope) =>
         val tyName = "T" + intToName(scope-1)
         lpOlUserDefinedType(tyName)
@@ -256,8 +248,12 @@ object Encodings {
       case Integer(n) =>
         val encodedInt = lpInt(n)
         (encodedInt,usedSymbols+encodedInt)
-      case Rational(n, d) => throw new Error(s"rationals are not encoded yet ${t.pretty}") //s"$n/$d"
-      case Real(w, d, e) => throw new Error(s"reals are not encoded yet ${t.pretty}") //if (e == 0) s"$w.$d" else s"$w.${d}E$e"
+      case Rational(n, d) =>
+        val literal = lpNumericLiteral(nameRational(n, d))
+        (literal, usedSymbols + literal)
+      case Real(w, d, e) =>
+        val literal = lpNumericLiteral(nameReal(w, d, e))
+        (literal, usedSymbols + literal)
       // Give Bound variables names
       case Bound(_, scope) =>
         (var2Lp(scope,t.ty,bVars,sig,prefix),usedSymbols)
@@ -486,9 +482,22 @@ object Encodings {
     def apply_to_set(cls: Seq[Clause], sig: Signature): ( Map[Int, String],Seq[lpClauseInst]) = {
       val allImpBoundVars = cls.flatMap(_.implicitlyBound).distinct.sortBy(_._1).reverse
       val fullBvarsMap = clauseVars2LP(allImpBoundVars, sig, Set.empty)._2
-      val encCls = cls.map(cl => clause2LP0(cl,fullBvarsMap,sig,Set.empty)._1)
-      val encVars: Seq[Seq[Either[lpOlTypedVar, lpOlTyVar]]] = cls.map(cl => var2Lp(cl.implicitlyBound,fullBvarsMap,sig).map(Left(_)))
-      (fullBvarsMap, encCls.zip(encVars).map(ecnCl => lpClauseInst(ecnCl._1, ecnCl._1.args, ecnCl._2)))
+      apply_to_set(cls, sig, fullBvarsMap)
+    }
+
+    /** Encode related clauses using one term-variable map. The map must cover
+      * every clause; callers may supply it to preserve a goal's binder names.
+      */
+    def apply_to_set(cls: Seq[Clause], sig: Signature,
+                     bVarsMap: Map[Int, String]): (Map[Int, String], Seq[lpClauseInst]) = {
+      val encoded = cls.map { cl =>
+        val term = clause2LP0(cl, bVarsMap, sig, Set.empty)._1
+        // Type binders precede the term binders whose types may refer to them.
+        val typeBinders = cl.typeVars.reverse.map(scope => Right(lpOlTyVar(s"T${intToName(scope - 1)}")))
+        val termBinders = var2Lp(cl.implicitlyBound, bVarsMap, sig).map(Left(_))
+        lpClauseInst(term, term.args, typeBinders ++ termBinders)
+      }
+      (bVarsMap, encoded)
     }
   }
 }
