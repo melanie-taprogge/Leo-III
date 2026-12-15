@@ -123,7 +123,8 @@ package object modules {
     collectUserSignature(symbolsInProof, rejectCycles = false).toSet
 
   /** Required user symbols, with every dependency before its users and stable name ordering
-    * between independent symbols. Cyclic dependencies are logged and rejected.
+    * between independent symbols. Skip directly self-referential bodies as in δ_expand_upTo.
+    * Other cycles are logged and rejected.
     */
   def orderedUserSignature(symbolsInProof: Set[Signature.Key],
                            extraDependencies: Map[Signature.Key, Set[Signature.Key]] = Map.empty)
@@ -151,7 +152,8 @@ package object modules {
         active += sym
         val info = sig(sym)
         if (info.hasType) visitAll(info._ty.symbols)
-        if (info.hasDefn) {
+        val includeDefinition = if (rejectCycles) info.hasNonSelfReferentialDefn else info.hasDefn
+        if (includeDefinition) {
           visitAll(info._defn.symbols.distinct)
           visitAll(info._defn.typeSymbols)
         }

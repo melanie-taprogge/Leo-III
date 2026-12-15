@@ -700,11 +700,12 @@ object LPoutput {
     signatureSymbols.foreach { key =>
       val symbol = sig.orig.apply(key)
       val isSk = isPropSet(Signature.PropSkolemConstant, symbol.flag)
+      val emitDefinition = symbol.hasNonSelfReferentialDefn
       if (symbol.hasKind) {
         val declaration = typeSkolems.get(key).fold[Stmt](
           Stmt.Declaration(sig.typeNames(key).local, Seq.empty, kindToLpType(symbol._kind)))(_.definition)
         typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
-      } else if (transparentDefinitions && symbol.hasDefn && !isSk) {
+      } else if (transparentDefinitions && emitDefinition && !isSk) {
         val definition = DefEncoding.encTransparentDfn(key, sig)
         typeDecSB.append(Renderer.stmt(definition, sig, signatureOptions))
       } else {
@@ -717,7 +718,7 @@ object LPoutput {
           else typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
         }
 
-        if (symbol.hasDefn) {
+        if (emitDefinition) {
           val defDec = DefEncoding.encDfn(key, sig, isSk)
           if (isSk) skDefsSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, !outputSingleFile, monomorphic)))
           else defSB.append(Renderer.stmt(defDec, sig, RenderOptions(!outputSingleFile, false, monomorphic)))

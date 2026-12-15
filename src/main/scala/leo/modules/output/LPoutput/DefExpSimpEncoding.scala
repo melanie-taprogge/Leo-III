@@ -8,7 +8,7 @@ import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript._
 import leo.modules.output.LPoutput.NewModularEncoding.AssumeStep.encClauseVariableIntroduction
 import leo.modules.output.LPoutput.NewModularEncoding.ProofTermUtil.proofName
 import leo.modules.output.LPoutput.SimplificationEncoding.{simplificationNeedsArithmeticTactic, simplificationTactic}
-import leo.modules.saturatedUserSignature
+import leo.modules.orderedUserSignature
 
 object DefExpSimpEncoding {
   /** Ordinary exports verify expansion by conversion; GDV retains explicit equality rewriting.
@@ -21,8 +21,8 @@ object DefExpSimpEncoding {
              transparentDefinitions: Boolean = true,
              useTypedIntroduction: Boolean = false): EncodeResult = {
     val keysWithDefn = if (transparentDefinitions) List.empty else {
-      val allSymbols = saturatedUserSignature(Clause.symbols(parent.cl).distinct)(sig.orig)
-      val keys = allSymbols.filter(key => sig.orig(key).hasDefn).toList
+      val allSymbols = orderedUserSignature(Clause.symbols(parent.cl).distinct)(sig.orig)
+      val keys = allSymbols.filter(key => sig.orig(key).hasNonSelfReferentialDefn).toList
       if (keys.length > 20) {
         Out.lp_debug_info(s"Skipping DefExp with more than 20 definitions (${keys.length})")
         return NotEncodable("Skipping DefExp with more than 20 definitions")
