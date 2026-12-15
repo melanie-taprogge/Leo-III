@@ -192,7 +192,7 @@ package object LPoutput {
         impArgs ++ args match {
           case Seq(Right(arg0), Left(arg1), Left(arg2)) => (lpOlTypedBinaryConnectiveTerm(con0, arg0, arg1, arg2))
           case _ =>
-            if (args.length > 0) lpOlFunctionApp(con, (impArgs ++ args).tail, Seq((impArgs ++ args).head))
+            if (args.nonEmpty || impArgs.nonEmpty) lpOlFunctionApp(con, (impArgs ++ args).tail, Seq((impArgs ++ args).head))
             else con
         }
       case con0: lpOlBinder =>
@@ -209,7 +209,7 @@ package object LPoutput {
               case _ => lpOlFunctionApp(con, Seq(Left(arg1)), Seq(Right(arg0)))
             }
           case _ =>
-            if (args.length > 0) lpOlFunctionApp(con, (impArgs ++ args).tail, Seq((impArgs ++ args).head))
+            if (args.nonEmpty || impArgs.nonEmpty) lpOlFunctionApp(con, (impArgs ++ args).tail, Seq((impArgs ++ args).head))
             else con
         }
     }

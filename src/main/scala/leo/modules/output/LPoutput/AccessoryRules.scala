@@ -174,7 +174,7 @@ object AccessoryRules {
       Out.lp_debug_info(s"Transformation from non-equational to equational form neccesary...")
       Out.lp_debug_info(s"lhs0: ${lhs0.get.pretty}, lhs1: ${lhs1.get.pretty}, rhs1: ${rhs1.get.pretty},")
       // analogous to the previous case
-      if ((Seq(lhs1, rhs1).contains(lhs0) || Seq(lhs1.get, rhs1.get).contains(lpOlUnaryConnectiveTerm(lpNot, lhs0.get))) && (Seq(lhs1, rhs1).contains(Some(lpOlBot)) || Seq(lhs1, rhs1).contains(Some(lpOlTop)))) {
+      if ((Seq(lhs1, rhs1).exists(x => alphaEquivalent(x,lhs0)) || Seq(lhs1.get, rhs1.get).contains(lpOlUnaryConnectiveTerm(lpNot, lhs0.get))) && (Seq(lhs1, rhs1).contains(Some(lpOlBot)) || Seq(lhs1, rhs1).contains(Some(lpOlTop)))) {
 
         // detect if we need to swap sides
         flip = (lhs0 == rhs1) // alphaEquivalent(lhs0.get, rhs1.get)
