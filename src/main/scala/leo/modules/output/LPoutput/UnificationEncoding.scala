@@ -519,9 +519,8 @@ object DetUniSimpEncoding {
     * encode the permutation steps
     */
   private def verifyDetUniPermuteStep(permutation: Vector[Int], previousStage: DetUniStage): StageResult = {
-    val currentIds = previousStage.parent2currentIdx.values.toVector
     val updatedPermutation = permutation.map(previousStage.parent2currentIdx(_))
-    val needsPermutation = updatedPermutation != currentIds
+    val needsPermutation = updatedPermutation != previousStage.clauseLits.indices
     if (needsPermutation) {
       Out.lp_debug_info(s"needs to apply permutation: $permutation")
       Out.lp_debug_info(s"all good")
@@ -533,8 +532,8 @@ object DetUniSimpEncoding {
       val refineStep = Refine(Obj(instPermTheorem))
       val haveStep = Have(haveStepName,Prf(nAry.disjunction(permutedClause.map(_.term))),Seq(Left(refineStep)))
 
-      // update the map todo: can probably make this a general (safe) method in package
-      val updatedMap = previousStage.parent2currentIdx.map{case (i, j) => (i, updatedPermutation(j))}
+      val inversePermutation = updatedPermutation.zipWithIndex.toMap
+      val updatedMap = previousStage.parent2currentIdx.map{case (i, j) => (i, inversePermutation(j))}
 
       StageResult.Ok(previousStage.copy(scripts = previousStage.scripts :+ haveStep, clauseLits = permutedClause, curName = Const(SymRef.LP(QName.local(haveStepName.value))),parent2currentIdx = updatedMap))
     } else {
