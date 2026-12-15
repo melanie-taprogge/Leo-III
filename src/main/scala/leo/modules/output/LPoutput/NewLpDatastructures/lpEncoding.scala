@@ -364,7 +364,10 @@ object TermEncoding {
         val encodedTl = encodeTerm(tl)
         val encodedTr = encodeTerm(tr)
         LogicConst.Imp(encodedTl, encodedTr)
-      case _ <=> _ => throw new Error(s"encountered un-encoded connective <=> ${t.pretty}")
+      case tl <=> tr =>
+        val encodedTl = encodeTerm(tl)
+        val encodedTr = encodeTerm(tr)
+        LogicConst.And(LogicConst.Imp(encodedTl, encodedTr),LogicConst.Imp(encodedTr, encodedTl))
       case tl ~& tr =>
         val encodedTl = encodeTerm(tl)
         val encodedTr = encodeTerm(tr)
@@ -373,7 +376,13 @@ object TermEncoding {
         val encodedTlL = encodeTerm(tl)
         val encodedTrR = encodeTerm(tr)
         LogicConst.Not(LogicConst.Or(encodedTlL, encodedTrR))
-      case t1 <~> t2 => throw new Error(s"encountered un-encoded connective <~> ${t.pretty}")
+      case tl <~> tr =>
+        val encodedTl = encodeTerm(tl)
+        val encodedTr = encodeTerm(tr)
+        LogicConst.Not(LogicConst.And(
+          LogicConst.Imp(encodedTl, encodedTr),
+          LogicConst.Imp(encodedTr, encodedTl)
+        ))
 
       // term abstraction in terms
       case ty :::> body =>
