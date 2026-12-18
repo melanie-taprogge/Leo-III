@@ -248,16 +248,6 @@ object CnfBenchmark {
     output.append("\n")
     val (symbols, _, _, _) = LPoutput.generateObjectDeclaartions(native.proof, lpSig)
     output.append(symbols.toString)
-    // Emit all Skolem declarations before their equalities, since definitions may
-    // mention other Skolem symbols. Use the production definition encoder.
-    val skolems = native.inferences.flatMap(_.furtherInfo.cnfInfo.addInfoQuants.collect {
-      case info: SkolemStep => info.sko
-    }).distinct
-    skolems.foreach { key =>
-      output.append(Renderer.stmt(Stmt.Declaration(lpSig.termNames(key).local, Seq.empty,
-        LpType.El(TypeEncoding.type2LP(lpSig.orig(key)._ty))), lpSig, options))
-    }
-    skolems.foreach(key => output.append(Renderer.stmt(DefEncoding.encDfn(key, lpSig, isSk = true), lpSig, options)))
     output.append(Renderer.stmt(Stmt.Declaration(parent, Seq.empty,
       ClauseEncoding.clause2LP(native.parent.cl).asMl), lpSig, options))
     native.proof.filterNot(_.id == native.parent.id).foreach { node =>

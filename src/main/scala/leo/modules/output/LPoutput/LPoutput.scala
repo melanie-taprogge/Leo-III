@@ -250,7 +250,7 @@ object LPoutput {
     else None
   }
 
-  /** Synthetic Skolem definition nodes refer to the pointwise equality emitted from the signature. */
+  /** Synthetic Skolem definition nodes are tracked as aliases; only GDV emits the pointwise equality. */
   private def skolemDefinitionName(step: ClauseProxy, sig: Signature): Option[QName] =
     (step.role, step.annotation, step.cl.lits) match {
       case (Role_Definition, ClauseAnnotation.FromSystem("definition", _, _), Seq(literal))
@@ -325,7 +325,7 @@ object LPoutput {
 
         case leo.modules.calculus.CnfSkolem => replayWith(carryTypes.copy(explicitTypeQuantification = true)) {
           val encoding = encSkolem(cl, parentProofs, sig, useTypedIntroduction = useTypedIntroduction,
-            typeSkolemDefinitionsAvailable = transparentDefinitions)
+            transparentDefinitions = transparentDefinitions)
           encoding match {
             case EncodeResult.Encoded(scripts) => (toProofStepOld(cl, encStep, rule.name, Left(scripts), None), outputInfo)
             case EncodeResult.NotEncodable(reason) => (toProofStepOld(cl, encStep, rule.name, Left(Seq.empty), Some(reason)), outputInfo)
@@ -705,7 +705,7 @@ object LPoutput {
         val declaration = typeSkolems.get(key).fold[Stmt](
           Stmt.Declaration(sig.typeNames(key).local, Seq.empty, kindToLpType(symbol._kind)))(_.definition)
         typeDecSB.append(Renderer.stmt(declaration, sig, signatureOptions))
-      } else if (transparentDefinitions && emitDefinition && !isSk) {
+      } else if (transparentDefinitions && emitDefinition) {
         val definition = DefEncoding.encTransparentDfn(key, sig)
         typeDecSB.append(Renderer.stmt(definition, sig, signatureOptions))
       } else {

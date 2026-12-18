@@ -27,14 +27,15 @@ class CnfEncodingTest extends LeoTestSuite {
       assert(proof.contains("refine (generalize_z "))
       assert(proof.contains("refine (skolemize_y "))
       assert(proof.contains("(clausify "))
-      assert(proof.contains("symbol sk1_def (z : τ ι)"))
+      assert(proof.contains("symbol sk1:"))
+      assert(!proof.contains("symbol sk1_def"))
+      assert(proof.contains("simplify sk1;"))
       assert(proof.contains("opaque symbol generalize_z: Π (z : τ ι)"))
       assert(proof.contains("opaque symbol clausify: Π (x : τ ι), Π (z : τ ι)"))
       assert(proof.contains("p z x y"))
       assert(proof.contains("p z u (sk1 z)"))
-      assert("""\b[A-C]\b""".r.findFirstIn(proof).isEmpty)
+      assert("""\b[A-C]\b""".r.findFirstIn(proof.substring(proof.indexOf("// cnf\n"))).isEmpty)
       assert(proof.contains("symbol parent"))
-      assert(proof.contains("repeat rewrite"))
       assert(proof.contains("have skolemEq_"))
       assert(proof.contains("have generalization_"))
       assert(proof.contains("(transform ["))
@@ -50,6 +51,14 @@ class CnfEncodingTest extends LeoTestSuite {
       assert(!proof.contains("admit"))
     }
   }
+
+  test("GDV retains the pointwise Skolem definition and rewriting") {
+    val proof = CnfWitness.module(transparentDefinitions = false)
+    assert(proof.contains("symbol sk1_def"))
+    assert(proof.contains("repeat rewrite"))
+    assert(!proof.contains("simplify sk1;"))
+    assert(!proof.contains("admit"))
+  }
 }
 
 /** Export both Boolean verification variants of the running CNF example. */
@@ -62,11 +71,12 @@ object CnfWitness {
   private val inputNames = WitnessVariableNames(Map("A" -> "z", "B" -> "y", "C" -> "x"))
   private val clauseNames = WitnessVariableNames(Map("A" -> "z", "B" -> "x", "C" -> "u"))
 
-  def module(useReflectiveCnfBooleanBridges: Boolean = ClausificationEncoding.useReflectiveCnfBooleanBridges): String =
-    modules(Seq(useReflectiveCnfBooleanBridges)).head
+  def module(useReflectiveCnfBooleanBridges: Boolean = ClausificationEncoding.useReflectiveCnfBooleanBridges,
+             transparentDefinitions: Boolean = true): String =
+    modules(Seq(useReflectiveCnfBooleanBridges), transparentDefinitions).head
 
   /** Clausify once, then encode the same proof graph with each requested backend. */
-  private def modules(bridgeModes: Seq[Boolean]): Seq[String] = {
+  private def modules(bridgeModes: Seq[Boolean], transparentDefinitions: Boolean = true): Seq[String] = {
     implicit val sig: Signature = Signature.freshWithHOL()
     implicit val state: State[AnnotatedClause] = State.fresh[AnnotatedClause](sig)
     state.setRunStrategy(RunStrategy.defaultStrategy.copy(renaming = false))
@@ -90,22 +100,13 @@ object CnfWitness {
     val stepNames = inferences.map(_.id).zip(
       Seq("generalize_z", "skolemize_y", "clausify", "clause_p", "clause_q").map(Name(_))).toMap
 
-    // The declaration generator also renders Skolem equalities, so localize the
-    // signature names there as well as in the proof renderer.
+    // Localize signature names in both declarations and the proof renderer.
     val qualifiedSig = LpSig.fromLeo(sig)
     val lpSig = qualifiedSig.copy(
       termNames = qualifiedSig.termNames.view.mapValues(name => QName.local(name.local.value)).toMap,
       typeNames = qualifiedSig.typeNames.view.mapValues(name => QName.local(name.local.value)).toMap)
     val options = RenderOptions(sigPrefix = false, formulaPrefix = false)
-    val (symbols, _, _, _) = LPoutput.generateObjectDeclaartions(proof, lpSig)
-    val skolemDeclarations = inferences.flatMap(_.furtherInfo.cnfInfo.addInfoQuants.collect {
-      case info: SkolemStep => info.sko
-    }).distinct.flatMap { key =>
-      val symbol = Stmt.Declaration(lpSig.termNames(key).local, Seq.empty,
-        LpType.El(TypeEncoding.type2LP(sig(key)._ty)))
-      val definition = DefEncoding.encDfn(key, lpSig, isSk = true)
-      Seq(symbol, inputNames.declaration(definition))
-    }
+    val (symbols, skolemDeclarations, _, _) = LPoutput.generateObjectDeclaartions(proof, lpSig, transparentDefinitions)
     val parentName = QName.local("parent")
     val parentDeclaration = Stmt.Declaration(parentName.local, Seq.empty,
       inputNames.ty(ClauseEncoding.clause2LP(parent.cl).asMl))
@@ -116,8 +117,8 @@ object CnfWitness {
       var stepInfo = new LPoutput.lpProofStepInfo(identicalSteps = mutable.HashMap(parent.id -> parentName))
       val statements = proof.filterNot(_ == parent).flatMap { node =>
         val (encoded, nextStepInfo) = LPoutput.step2LP(node, lpSig, proofObject, stepInfo,
-          useReflectiveCnfBooleanBridges = useReflection)
-        // Exporting the definition node registers its Skolem equality as a parent alias.
+          useReflectiveCnfBooleanBridges = useReflection, transparentDefinitions = transparentDefinitions)
+        // The synthetic definition node is suppressed during export.
         stepInfo = nextStepInfo
         encoded.toSeq.flatMap { step =>
           require(!step.admittedWholesale, step.comment.com)
@@ -142,8 +143,7 @@ object CnfWitness {
 
       val reflectionImport = if (useReflection)
         "require open Leo-III-lambdapi-lib.CNF;\n" else ""
-      prelude + reflectionImport + "\n" + symbols.toString + "\n" +
-        skolemDeclarations.map(Renderer.stmt(_, lpSig, options)).mkString + "\n" +
+      prelude + reflectionImport + "\n" + symbols.toString + "\n" + skolemDeclarations.toString + "\n" +
         Renderer.stmt(parentDeclaration, lpSig, options) + "\n" + statements.mkString("\n")
     }
   }

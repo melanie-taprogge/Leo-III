@@ -26,8 +26,8 @@ object ClausificationEncoding {
   }
 
   /** Validated inputs and translations shared by the Skolemization helpers.
-    * The definition proof is the declared pointwise equality, not a proof of
-    * the whole-function equality in the source definition node.
+    * In GDV, definitionProof is the declared pointwise equality. In ordinary
+    * exports it is an internal alias and is not emitted or used as a proof.
     */
   private final case class SkolemContext(step: ClauseProxy,
                                          parent: Clause,
@@ -1141,7 +1141,8 @@ object ClausificationEncoding {
   private def initSkolemContext(step: ClauseProxy,
                                 parentProofs: Seq[LpTerm[Level.Obj]],
                                 sig: LpSig,
-                                useTypedIntroduction: Boolean): Either[String, SkolemContext] = {
+                                useTypedIntroduction: Boolean,
+                                transparentDefinitions: Boolean): Either[String, SkolemContext] = {
     val parents = step.annotation.parents
     if (step.annotation.fromRule != CnfSkolem || parents.size != 2 || parentProofs.size != 2)
       return Left(s"Skolemization step ${step.id}: expected a term-Skolemization with a formula parent, a definition parent, and two resolved proofs")
@@ -1166,6 +1167,8 @@ object ClausificationEncoding {
     val symbol = sig.orig(skolemInfo.sko)
     if (!isPropSet(Signature.PropSkolemConstant, symbol.flag) || !symbol.hasDefn)
       return Left(s"Skolemization step ${step.id}: expected a Skolem symbol with a stored definition")
+    if (transparentDefinitions && !symbol.hasNonSelfReferentialDefn)
+      return Left(s"Skolemization step ${step.id}: transparent Skolem definition is self-referential")
     val (typeArity, _) = leo.modules.output.ToTHF.collectForallTys(0, symbol._ty)
     if (skolemInfo.ftVs.size != typeArity || skolemInfo.ftVs.distinct.size != typeArity)
       return Left(s"Skolemization step ${step.id}: recorded type parameters do not match the Skolem type scheme")
@@ -1179,7 +1182,7 @@ object ClausificationEncoding {
     if (!matchesDefinition)
       return Left(s"Skolemization step ${step.id}: definition parent does not match the recorded Skolem symbol and definition")
     val definitionProof = LpTerm.Const[Level.Obj](SymRef.LP(nameSkDef(skolemInfo.sko, sig.orig)))
-    if (parentProofs(1) != definitionProof)
+    if (!transparentDefinitions && parentProofs(1) != definitionProof)
       return Left(s"Skolemization step ${step.id}: definition parent must resolve to its declared pointwise equality")
 
     // The quantifier's type may disappear even when its predicate survives.
@@ -1197,60 +1200,37 @@ object ClausificationEncoding {
     Right(ctx)
   }
 
-  /** encSkolem — Outline of the encoded proof
-    *
-    * Let C[·] be the surrounding formula context, P : a → o the predicate,
-    * and k u the Skolem symbol applied to its dependency parameters.
-    * The formula parent and child have one of these shapes:
-    *
-    *   Existential:        C[∃ P]  → C[P(k u)]
-    *   Negative universal: C[¬∀ P] → C[¬P(k u)]
-    *
-    * The pointwise definition k_def u proves k u = choice, where
-    * choice is ε [a] P or ε [a] (λ x, ¬P x), respectively.
-    * Let Q be the selected quantified subformula and R its choice instance,
-    * with the outer predicate application beta-reduced.
-    *
-    * Abstract proof structure in Lambdapi:
-    *
-    *   introduce childVariables (assume or typed-hole refinement);
-    *   repeat rewrite (k_def dependencyArguments);
-    *   have skolemEq : π (Q = R)
-    *     { refine (skolemTheorem a P); };
-    *   rewrite left .[x in C[x]] skolemEq;
-    *   refine (formulaParent parentArguments);
-    *
-    * skolemTheorem is ∃_skolem or ∀_skolem. Dependency and parent arguments
-    * use the available child variables, with witnesses for absent variables.
-    *
-    * @return encoded proof script or an explanatory NotEncodable result
+  /** Verify term Skolemization with a local quantifier equality. Ordinary
+    * exports unfold the transparent Skolem definition by conversion when
+    * proving that equality; GDV rewrites using its pointwise definition first.
+    * Both paths rewrite the local equality in the surrounding formula context.
     */
   def encSkolem(step: ClauseProxy,
                 parentProofs: Seq[LpTerm[Level.Obj]],
                 sig: LpSig,
                 useTypedIntroduction: Boolean = false,
-                typeSkolemDefinitionsAvailable: Boolean = true): EncodeResult = {
+                transparentDefinitions: Boolean = true): EncodeResult = {
     step.furtherInfo.cnfInfo.addInfoQuants match {
       case Vector(info: TypeSkolemStep) =>
-        if (!typeSkolemDefinitionsAvailable)
+        if (!transparentDefinitions)
           return NotEncodable("type-Skolem replay requires emitted choice definitions")
         return encTypeSkolem(step, info, parentProofs, sig, useTypedIntroduction)
       case _ => ()
     }
     val result = for {
       // Validate the source step and translate both clauses with shared variable names.
-      ctx <- initSkolemContext(step, parentProofs, sig, useTypedIntroduction)
+      ctx <- initSkolemContext(step, parentProofs, sig, useTypedIntroduction, transparentDefinitions)
       // Recover the normalized predicate and the pattern selecting its quantified subformula.
       site <- analyseSkolemPosition(ctx)
-      // Generate repeated definition unfolding for every Skolem occurrence in the child goal.
-      unfolding <- encSkolemDefinitionRewrite(ctx)
+      // GDV unfolds each Skolem occurrence with the pointwise equality.
+      unfolding <- if (transparentDefinitions) Right(Seq.empty[LpProofScript]) else encSkolemDefinitionRewrite(ctx)
       // Prove the normalized Skolem equality and rewrite backwards to recover the parent formula.
-      folding <- encSkolemQuantifierRewrite(ctx, site)
+      folding <- encSkolemQuantifierRewrite(ctx, site, transparentDefinitions)
     } yield {
       // Apply the formula-parent proof to child variables, supplying witnesses where variables disappeared.
       val parent = SubstitutionEncoding.instantiateClauseProof(
         ctx.parent, ctx.step.cl, ctx.variableMap, ctx.parentProof)
-      // Introduce the child's variables, perform both rewrites, and close with the instantiated parent.
+      // Introduce the child's variables, replay the step, and close with the instantiated parent.
       ctx.variableIntroduction ++ unfolding ++ folding ++ Seq(Refine(proofTermAsTacticArg(parent)))
     }
     result match {
@@ -1380,11 +1360,12 @@ object ClausificationEncoding {
     Right(Seq(Repeat(Rewrite(None, proofTermAsTacticArg(definition), Side.Right))))
   }
 
-  /** Instantiate the existential or negative-universal Skolemization lemma with
-    * the site's type and predicate. Expose its beta-reduced right-hand side in a
-    * proved local equality before matching it in the backward patterned rewrite.
+  /** Prove the local Skolemization equality, then rewrite it in context.
+    * Ordinary exports retain the child's Skolem symbol on the right so that
+    * the rewrite matches syntactically; conversion checks the lemma instance.
     */
-  private def encSkolemQuantifierRewrite(ctx: SkolemContext, site: SkolemSite): Either[String, Seq[LpProofScript]] = {
+  private def encSkolemQuantifierRewrite(ctx: SkolemContext, site: SkolemSite,
+                                         transparentDefinitions: Boolean): Either[String, Seq[LpProofScript]] = {
     val (binder, body) = site.predicate match {
       case LpTerm.Lam(binding, value) => (binding, value)
       case _ => return Left(s"Skolemization step ${ctx.step.id}: expected an encoded predicate abstraction")
@@ -1408,9 +1389,22 @@ object ClausificationEncoding {
       case QuantUniv => LogicConst.Not(instantiatedBody)
     }
     val equalityName = Name(s"skolemEq_${ctx.step.id}")
-    val equalityType = LpType.Prf(LogicConst.Eq(HolBaseTypes.O, quantified, skolemized))
+    val rightSide = if (transparentDefinitions) {
+      val focus = ctx.skolemInfo.polarity match {
+        case QuantExists => ctx.position
+        case QuantUniv => ctx.position.copy(pos = Position(ctx.position.pos.seq.dropRight(1)))
+      }
+      PatternBuilder.prepareClausePositionPattern(focus.copy(cl = ctx.step.cl), ctx.typeVars) match {
+        case Right(value) => term2LP(value.selectedTerm, ctx.variableMap, typeVars = ctx.typeVars)
+        case Left(reason) => return Left(s"Skolemization step ${ctx.step.id}: $reason")
+      }
+    } else skolemized
+    val equalityType = LpType.Prf(LogicConst.Eq(HolBaseTypes.O, quantified, rightSide))
+    val unfold = if (transparentDefinitions)
+      Seq(Left(Simplify(unfoldTermSymbols = Seq(SymRef.Leo(ctx.skolemInfo.sko)))))
+    else Seq.empty
     Right(Seq(
-      Have(equalityName, equalityType, Seq(Left(Refine(proofTermAsTacticArg(instance))))),
+      Have(equalityName, equalityType, unfold :+ Left(Refine(proofTermAsTacticArg(instance)))),
       Rewrite(Some(site.pattern), proofTermAsTacticArg(lpTermBuilder.localObj(equalityName)), Side.Left)))
   }
 

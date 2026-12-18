@@ -110,9 +110,10 @@ object Renderer {
       }
       s"rewrite$sside$pat${renderTerm(rule, ro, sig)};"
     case Reflexivity => "reflexivity;"
-    case Simplify(ns,onlyBeta,typeSymbols) =>
+    case Simplify(ns,onlyBeta,typeSymbols,termSymbols) =>
       val maybeRuleOff = if (onlyBeta) " rule off " else ""
-      val names = ns.map(_.value) ++ typeSymbols.map(typeName(_, ro, sig))
+      val names = ns.map(_.value) ++ typeSymbols.map(typeName(_, ro, sig)) ++
+        termSymbols.map(ref => renderTerm(LpTerm.Const[Level.Meta](ref), ro, sig))
       s"simplify ${names.mkString(" ")}$maybeRuleOff;"
     case Repeat(step) => s"repeat ${proof(step, ro, sig).stripSuffix(";")};"
     case OrElse(first, second) =>
