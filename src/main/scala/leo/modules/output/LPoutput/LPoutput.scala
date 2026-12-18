@@ -1017,8 +1017,8 @@ object LPoutput {
     Out.info("Writing the Lambdapi files")
 
     // todo: only require what we need
-    lazy val reqList = Seq("Stdlib.Set","Stdlib.Prop","Stdlib.Classic","Stdlib.FOL","Stdlib.HOL","Stdlib.Eq","Stdlib.Impred","Stdlib.FunExt","Stdlib.PropExt","Stdlib.Nat","Stdlib.Bool","Stdlib.List","Stdlib.String","Stdlib.Epsilon","Stdlib.TypeEpsilon","Stdlib.Disj","Stdlib.Conj",calcRuleLibStr,permLibStr,tptpArithmeticLibStr)
-    lazy val reqString = (reqList ++ Option.when(requiresPolymorphism)("Stdlib.Polymorphism"))
+    lazy val reqList = Seq("Stdlib.Set","Stdlib.Prop","Stdlib.Classic","Stdlib.FOL","Stdlib.HOL","Stdlib.Eq","Stdlib.Impred","Stdlib.FunExt","Stdlib.PropExt","Stdlib.Nat","Stdlib.Bool","Stdlib.List","Stdlib.String","Stdlib.Epsilon","Stdlib.PolyEpsilon","Stdlib.Disj","Stdlib.Conj",calcRuleLibStr,permLibStr,tptpArithmeticLibStr)
+    lazy val reqString = (reqList ++ Option.when(requiresPolymorphism)("Stdlib.Poly"))
       .map(s => s"require open $s;\n").mkString("")
     var additions = ""
     val singleProof: mutable.StringBuilder = new StringBuilder()

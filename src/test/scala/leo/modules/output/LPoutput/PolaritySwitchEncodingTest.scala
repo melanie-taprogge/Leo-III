@@ -86,7 +86,7 @@ object PolaritySwitchWitness {
       modifiers = Seq(Stmt.Opaque))
     val options = RenderOptions(sigPrefix = true, formulaPrefix = false)
     val prelude = "require open Stdlib.Set Stdlib.Prop Stdlib.Classic Stdlib.FOL Stdlib.HOL Stdlib.Eq Stdlib.Impred Stdlib.PropExt;\n"
-    val polymorphismImport = if (polymorphic) "require open Stdlib.Polymorphism;\n" else ""
+    val polymorphismImport = if (polymorphic) "require open Stdlib.Poly;\n" else ""
     prelude + polymorphismImport + LPoutput.gdvRequireOpenLine + "\nrequire PolaritySwitchExample.Signature as S;\n" +
       Renderer.stmt(parentDeclaration, lpSig, options) +
       Renderer.stmt(theorem, lpSig, options)
@@ -100,7 +100,7 @@ object PolaritySwitchWitness {
     Files.writeString(directory.resolve("lambdapi.pkg"),
       "package_name = polarity_switch_example\nroot_path = PolaritySwitchExample\n")
     Files.writeString(directory.resolve("Signature.lp"),
-      """require open Stdlib.Set Stdlib.Prop Stdlib.HOL Stdlib.Impred Stdlib.Polymorphism;
+      """require open Stdlib.Set Stdlib.Prop Stdlib.HOL Stdlib.Impred Stdlib.Poly;
         |symbol p : τ o;
         |symbol poly_p : τₛ (`∀ₛ X, `∀ₛ Y, ↑ (X ⤳ Y ⤳ o));
         |""".stripMargin)
