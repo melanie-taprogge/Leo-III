@@ -540,7 +540,7 @@ object LPoutput {
           |$(error No installed Leo Rocq bundle found; install the Leo Rocq package, set ROCQ_LIB_ROOT/ROCQPATH, or provide LEOLIB=<source-checkout>)
           |endif
           |STDMODULES = $(filter-out encoding mapping renaming,$(basename $(notdir $(wildcard $(STD_ROCQ)/*.lp))))
-          |LEOMODULES := EPrules CNFeq MetaTheorems Miniscoping TptpArithmatic misc CNFCore
+          |LEOMODULES := EPrules CNFeq MetaTheorems Miniscoping TptpArithmatic CNFCore
           |EXPORT = $(LAMBDAPI) export -w -v 0 -o stt_rocq --encoding $(STD_ROCQ)/encoding.lp --mapping $(LEO_ROCQ)/mapping.lp
           |
           |libraries:

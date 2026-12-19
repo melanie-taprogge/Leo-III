@@ -29,14 +29,9 @@ object SimplificationEncoding {
   def simplificationNeedsArithmeticTactic(before: Seq[Literal], after: Seq[Literal]): Boolean =
     (before.iterator ++ after.iterator).exists(literalContainsArithmeticSimpHead)
 
-  val allSimpRulesTermName = lpConstantTerm("applyAllSimplifications")
-  val allSimpRulesWithArithmeticTermName = lpConstantTerm("applyAllSimplificationsWithArithmatic")
   val allSimpRulesOnceTermName = lpConstantTerm("applyAllSimplificationsOnce")
   val allSimpRulesWithArithmeticOnceTermName = lpConstantTerm("applyAllSimplificationsWithArithmaticOnce")
   val etaExpTermName = lpConstantTerm("eta_exp")
-
-//  val allSimpRuleApplicationStep = lpEval(allSimpRulesTermName)
-//  val allSimpWithArithmeticRuleApplicationStep = lpEval(allSimpRulesWithArithmeticTermName)
 
   val allSimpRuleOnceApplicationStep = lpEval(allSimpRulesOnceTermName)
   val allSimpWithArithmeticOnceRuleApplicationStep = lpEval(allSimpRulesWithArithmeticOnceTermName)
