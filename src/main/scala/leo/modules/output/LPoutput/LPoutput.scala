@@ -545,7 +545,7 @@ object LPoutput {
           |
           |libraries:
           |	@$(if $(strip $(STDLIB)),$(MAKE) -C $(STD_ROCQ),test -r "$(STD_ROCQ)/mapping.vo" || { echo 'Installed stdlib Rocq modules are missing; reinstall its Rocq bundle.' >&2; exit 1; })
-          |	@$(if $(strip $(LEOLIB)),$(MAKE) -C $(LEO_ROCQ) STDLIB=$(STD_ROCQ),test -r "$(LEO_ROCQ)/CNFReflection.vo" || { echo 'Installed Leo Rocq modules are missing; reinstall its Rocq bundle.' >&2; exit 1; })
+          |	@$(if $(strip $(LEOLIB)),$(MAKE) -C $(LEO_ROCQ) STDLIB=$(STD_ROCQ),test -r "$(LEO_ROCQ)/CNFReflection.vo" && test -r "$(LEO_ROCQ)/proof-renaming.sed" || { echo 'Installed Leo Rocq support is incomplete; reinstall its Rocq bundle.' >&2; exit 1; })
           |
           |$(LEO_ROCQ)/mapping.lp $(LEO_ROCQ)/renaming.lp: | libraries
           |	@test -f $@
@@ -573,8 +573,12 @@ object LPoutput {
           |rocq/invalid: $(DKFILES:%.dk=%.invalid)
           |	@cat $^ | LC_ALL=C sort -u > $@
           |
-          |rocq/renaming.lp: rocq/invalid $(LEO_ROCQ)/renaming.lp $(STD_ROCQ)/renaming $(STD_ROCQ)/renaming.sed
-          |	@$(STD_ROCQ)/renaming < rocq/invalid > rocq/renaming-local.lp
+          |rocq/renaming.lp: rocq/invalid $(LEO_ROCQ)/renaming.lp $(STD_ROCQ)/renaming.sed $(LEO_ROCQ)/proof-renaming.sed $(CONFIG)
+          |	@{ set -e; printf '%s\n' '// DO NOT EDIT. FILE AUTOMATICALLY GENERATED.'; \
+          |	  while IFS= read -r name; do \
+          |	    target=$$(printf '%s\n' "$$name" | sed -f "$(STD_ROCQ)/renaming.sed" -f "$(LEO_ROCQ)/proof-renaming.sed" -e 's/\([0-9]\)/P\1/'); \
+          |	    printf 'builtin "%s" ≔ %s;\n' "$$target" "$$name"; \
+          |	  done < rocq/invalid; } > rocq/renaming-local.lp
           |	@cat $(LEO_ROCQ)/renaming.lp rocq/renaming-local.lp | LC_ALL=C sort -u > $@
           |
           |$(VFILES): rocq/%.v: rocq/%.dk $(DKFILES) rocq/renaming.lp $(LEO_ROCQ)/mapping.lp $(STD_ROCQ)/encoding.lp $(CONFIG)
