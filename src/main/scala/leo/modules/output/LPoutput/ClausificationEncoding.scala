@@ -1181,7 +1181,7 @@ object ClausificationEncoding {
     }
     if (!matchesDefinition)
       return Left(s"Skolemization step ${step.id}: definition parent does not match the recorded Skolem symbol and definition")
-    val definitionProof = LpTerm.Const[Level.Obj](SymRef.LP(nameSkDef(skolemInfo.sko, sig.orig)))
+    val definitionProof = LpTerm.Const[Level.Obj](SymRef.LP(nameSkDef(skolemInfo.sko, sig)))
     if (!transparentDefinitions && parentProofs(1) != definitionProof)
       return Left(s"Skolemization step ${step.id}: definition parent must resolve to its declared pointwise equality")
 

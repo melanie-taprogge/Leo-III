@@ -16,13 +16,13 @@ import leo.modules.output.LPoutput.ModularProofEncoding._
 import leo.modules.output.LPoutput.NewLpDatastructures.LpTerm.{Obj, Wildcard}
 import leo.modules.output.LPoutput.NewLpDatastructures.LpType.{El, LpSet}
 import leo.modules.output.LPoutput.NewLpDatastructures.Stmt.Opaque
-import leo.modules.output.LPoutput.NewLpDatastructures.nameGeneration.{nameInt, nameRational, nameReal}
+import leo.modules.output.LPoutput.NewLpDatastructures.nameGeneration.{allocateName, nameInt, nameRational, nameReal}
 
 import java.nio.file.{Files, Path, Paths, StandardOpenOption}
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import scala.collection.mutable
-import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, ClauseEncoding, DefEncoding, HolBaseTypes, Level, LogicConst, LpProofScript, LpSig, LpTerm, LpType, Name, Prefix, QName, RenderOptions, Renderer, Stmt, SymRef, TermEncoding, TypeEncoding, tptpConstMappings}
+import leo.modules.output.LPoutput.NewLpDatastructures.{Arg, ClauseEncoding, DefEncoding, HolBaseTypes, Level, LogicConst, LpProofScript, LpSig, LpTerm, LpType, Name, Prefix, QName, RenderOptions, Renderer, Stmt, SymRef, TermEncoding, TypeEncoding, rocqReservedNames, tptpConstMappings}
 import leo.modules.output.LPoutput.UnificationEncoding.encodePatternUni
 import leo.modules.output.LPoutput.PreUniVerification.encodePreUni
 
@@ -251,13 +251,13 @@ object LPoutput {
   }
 
   /** Synthetic Skolem definition nodes are tracked as aliases; only GDV emits the pointwise equality. */
-  private def skolemDefinitionName(step: ClauseProxy, sig: Signature): Option[QName] =
+  private def skolemDefinitionName(step: ClauseProxy, sig: LpSig): Option[QName] =
     (step.role, step.annotation, step.cl.lits) match {
       case (Role_Definition, ClauseAnnotation.FromSystem("definition", _, _), Seq(literal))
         if literal.equational && literal.polarity =>
         literal.left match {
-          case Term.Symbol(key) if isPropSet(Signature.PropSkolemConstant, sig(key).flag) &&
-              sig(key).hasDefn && literal.right == sig(key)._defn =>
+          case Term.Symbol(key) if isPropSet(Signature.PropSkolemConstant, sig.orig(key).flag) &&
+              sig.orig(key).hasDefn && literal.right == sig.orig(key)._defn =>
             Some(nameSkDef(key, sig))
           case _ => None
         }
@@ -273,7 +273,7 @@ object LPoutput {
               cnfReplayOptions: Option[ClausificationEncoding.ReplayOptions] = None,
               transparentDefinitions: Boolean = true): (Option[EncodedProofStep], lpProofStepInfo) = {
 
-    skolemDefinitionName(cl, sig.orig) match {
+    skolemDefinitionName(cl, sig) match {
       case Some(name) =>
         stepInfo.identicalSteps.update(cl.id, name)
         return (None, new lpProofStepInfo(stepInfo.identicalSteps))
@@ -296,7 +296,7 @@ object LPoutput {
     val (encStep0) = ClauseEncoding.clause2LP(cl.cl)
     val encStep = encStep0.asMl
     val (needsEnc, newIdenticalSteps) = identifySteps_new(cl, stepInfo.identicalSteps, encStep0,
-      parent => skolemDefinitionName(parent, sig.orig).isEmpty)
+      parent => skolemDefinitionName(parent, sig).isEmpty)
 
     if ((cl.role != Role_Conjecture) && needsEnc && (rule != null)) {
       val outputInfo = new lpProofStepInfo(newIdenticalSteps)
@@ -751,7 +751,7 @@ object LPoutput {
     val flagSt = new lpProofObject
 
     val sig0 = state.signature
-    val sig = LpSig.fromLeo(sig0, skolemsInSignature = !gdv_mode)
+    val sig = LpSig.fromLeo(sig0, skolemsInSignature = !gdv_mode, portableNames = !gdv_mode)
     val proof = state.proof
     val typeSkolems = prepareTypeSkolems(proof, sig, !gdv_mode)
     val proofSymbols = symbolsInProof(proof)
@@ -777,7 +777,7 @@ object LPoutput {
     // the package's proposition abbreviation and common proof parameter.
     val occupiedNames = if (gdv_mode) Set.empty[String] else {
       sig.reserved ++ (sig.termNames.values ++ sig.typeNames.values).map(_.local.value) ++
-        proof.iterator.filter(step => skolemDefinitionName(step, sig0).isEmpty)
+        proof.iterator.filter(step => skolemDefinitionName(step, sig).isEmpty)
           .flatMap(step => ClauseEncoding.clause2LP(step.cl).metaVars.map(_.name.value)) ++
         proof.map(step => nameStep_new(step.id).local.value) ++
         // Legacy definition expansion and paramodulation introduce h/h1 in
@@ -787,6 +787,7 @@ object LPoutput {
     }
     val ncName = Name(LpSig.freshIfNeeded("NC", occupiedNames))
     val hypothesisName = Name(LpSig.freshIfNeeded("h", occupiedNames + ncName.value))
+    val occupiedAxiomNames = mutable.Set.empty[String] ++ occupiedNames ++ rocqReservedNames.reserve + ncName.value + hypothesisName.value
     var packageReferences = ProofReferences(packageRoot.map(_ => conjName -> hypothesisName))
     // The GDV wrapper introduces these proof binders before the step scripts.
     val enclosingNames = if (gdv_mode) Set(conjName.local.value) ++ gdvProofParam else Set.empty[String]
@@ -812,7 +813,8 @@ object LPoutput {
         val encClause = ClauseEncoding.clause2LP(step.cl)
         val axName0 = tptpFormulaNameFromAnnotation(step.annotation)
         val axName = if (gdv_mode) axName0 else axName0 + s"_p$axCounter"
-        val safeAxName = lpEscapeName(axName,sig.orig,false)
+        val safeAxName = if (gdv_mode) lpEscapeName(axName,sig.orig,false)
+        else allocateName(axName, occupiedAxiomNames)
         problemEncSB.append(NewLpDatastructures.Renderer.stmt(NewLpDatastructures.Stmt.Declaration(Name(safeAxName),Seq.empty,encClause.asMl),sig,RenderOptions(!outputSingleFile,false,monomorphic)))
         gdvProofParam match {
           case Some(proofParamName) =>

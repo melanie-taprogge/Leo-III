@@ -599,7 +599,7 @@ object DefEncoding {
     val rhs = encodeScopedTerm(body, fusebVarListwithMap(termVars, Map.empty),
       suppressReduction = false, replaceUnknownVars = false, typeBinders = typeScope)
     val equality = LogicConst.Eq(encodeType(body.ty), lhs, rhs)
-    val name = if (isSk) nameSkDef(key, sig.orig) else nameDefn(key, sig)
+    val name = if (isSk) nameSkDef(key, sig) else nameDefn(key, sig)
     Stmt.Declaration(name.local, typeParameters ++ termParameters, Lifting.ProofTerm(equality))
   }
 }

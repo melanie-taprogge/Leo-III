@@ -18,7 +18,8 @@ object lpDatastructures {
 
   final case class PrettyConfig(sigPrefix: Boolean = true, formulaPrefix: Boolean = true,
                                 renderTypeName: Option[(Signature.Key, Boolean) => String] = None,
-                                renderTermName: Option[String => String] = None)
+                                renderTermName: Option[String => String] = None,
+                                renderTermKey: Option[(Signature.Key, Boolean) => String] = None)
 
   abstract class lpStatement {
     def pretty (implicit prefix : PrettyConfig = PrettyConfig(false,false)): String
@@ -598,9 +599,11 @@ object lpDatastructures {
     "$quotient" -> lpOlConstantTerm("tptp_quotient")
   )
 
-  case class lpOlConstantTerm(name : String) extends lpOlTerm{
-    override def pretty (implicit prefix : PrettyConfig): String = prefix.renderTermName.fold(name)(_(name))
-    override def prf: liftedProp = liftedProp(lpOlConstantTerm(name))
+  case class lpOlConstantTerm(name : String, source: Option[(Signature.Key, Boolean)] = None) extends lpOlTerm{
+    override def pretty (implicit prefix : PrettyConfig): String =
+      source.flatMap { case (key, qualify) => prefix.renderTermKey.map(_(key, qualify)) }
+        .getOrElse(prefix.renderTermName.fold(name)(_(name)))
+    override def prf: liftedProp = liftedProp(this)
   }
 
 

@@ -27,8 +27,9 @@ package object LPoutput {
     QName.in(Prefix.Formula,s"${baseName.local.value}_def")
   }
 
-  @inline def nameSkDef(sko: Signature.Key, sig: Signature): QName = {
-    val baseName = s"${sig(sko).name}_def"
+  @inline def nameSkDef(sko: Signature.Key, sig: LpSig): QName = {
+    val base = if (sig.portableNames) sig.termNames(sko).local.value else sig.orig(sko).name
+    val baseName = s"${base}_def"
     QName.local(baseName)
   }
 
@@ -242,7 +243,7 @@ package object LPoutput {
     }
     else {
       val safeName = lpEscapeName(str, sig, prefix)
-      lpOlConstantTerm(safeName)
+      lpOlConstantTerm(safeName, Some(sig(str).key -> prefix))
     }
   }
 
@@ -332,7 +333,7 @@ package object LPoutput {
       case `lpOlBot` =>
         (lpOlWildcard, searchIn, 0, false)
       case _: lpOlUnappliedConnective => (lpOlWildcard, searchIn, 0, false)
-      case lpOlConstantTerm(_) =>
+      case _: lpOlConstantTerm =>
         (lpOlWildcard, searchIn, 0, false)
       case lpOlTypedVar(_,_) =>
         (lpOlWildcard, searchIn, 0, false)

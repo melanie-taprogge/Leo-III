@@ -73,7 +73,8 @@ object Renderer {
         qname(sig.typeNames(key), ro.copy(sigPrefix = ro.sigPrefix && qualify))), Some(name =>
         if (sig.orig.exists(name) && isPropSet(Signature.PropSkolemConstant, sig.orig(name).flag))
           qname(sig.termNames(sig.orig(name).key), ro)
-        else name))
+        else name), if (sig.portableNames) Some((key, qualify) =>
+          qname(sig.termNames(key), ro.copy(sigPrefix = ro.sigPrefix && qualify))) else None)
       val rendered = script.pretty(config)
       // Legacy fragments omit their final separator inside a local have.
       // Fragments need separators before subsequent fragments or top-level `end`.
