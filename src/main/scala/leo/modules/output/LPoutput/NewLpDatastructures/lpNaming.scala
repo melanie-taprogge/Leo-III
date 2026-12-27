@@ -32,6 +32,7 @@ object lpEncSig {
   val forAllStr = "∀"
   val exStr = "∃"
   val choiceStr = "ε"
+  val typeChoiceStr = "εₚ"
 
   // ** Symbols encoded by new constants
   val tptpIntStr = "tptp_int"
@@ -54,7 +55,7 @@ object lpEncSig {
     tptpUnaryMinusStr, tptpSumStr, tptpDifferenceStr, tptpProductStr, tptpQuotientStr
   )
 
-  val allAscii: Seq[String] = Seq(oTyStr, eqStr) ++ tptpArithmeticAscii
+  val allAscii: Seq[String] = Seq(oTyStr, eqStr, typeChoiceStr) ++ tptpArithmeticAscii
 }
 
 
@@ -92,6 +93,32 @@ object lpSysStrings {
 
 /** Generate uniform names for classes of Lambdapi symbols */
 object nameGeneration {
+  /** Conservative common identifier syntax for Lambdapi and Rocq. */
+  def portableIdentifier(name: String): Boolean =
+    name.matches("[a-zA-Z_][a-zA-Z0-9_]*") && name != "_"
+
+  /** Preserve readable ASCII, encode other UTF-8 bytes, and make the result
+    * syntactically valid. The allocator resolves any resulting collisions.
+    */
+  def sanitiseName(raw: String): String = {
+    val result = raw.getBytes(java.nio.charset.StandardCharsets.UTF_8).iterator.map { byte =>
+      val c = byte & 0xff
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_') c.toChar.toString
+      else f"_x$c%02x_"
+    }.mkString
+    if (portableIdentifier(result)) result else s"tptp_sym_$result"
+  }
+
+  /** Allocate a portable identifier and record it immediately. */
+  def allocateName(raw: String, occupied: collection.mutable.Set[String]): String = {
+    val base = sanitiseName(raw)
+    val candidate = if (rocqReservedNames.generatedName(base)) base + "_" else base
+    val name = LpSig.freshIfNeeded(candidate, occupied)
+    occupied += name
+    name
+  }
+
   /** Generate Lambdapi names for encoded integers */
   @inline def nameInt(n:BigInt) : String = s"int_$n"
 

@@ -2,7 +2,7 @@ package leo.modules.output.LPoutput
 import leo.Out
 import leo.datastructures.Literal.asTerm
 import leo.modules.output.LPoutput.OldLpDatastructures.Encodings._
-import leo.datastructures.{AddInfoPara, AddInfoUni, Clause, ClauseProxy, Literal, Signature, Term, Type, UniTermByBoundVar, UniTermByTerm}
+import leo.datastructures.{Clause, ClauseProxy, Literal, Signature}
 import leo.modules.HOLSignature._
 import leo.modules.calculus.PolaritySwitch
 import leo.modules.output.LPoutput.OldLpDatastructures.lpDatastructures._
@@ -10,12 +10,6 @@ import leo.modules.output.LPoutput.AccessoryRules._
 import leo.modules.output.LPoutput.lpInferenceRuleEncoding._
 import leo.modules.output.LPoutput.SimplificationEncoding._
 import leo.modules.calculus.Simp.normalize
-import leo.modules.output.LPoutput.CommonProofSteps.ScriptBuilders.assumeClauseVars
-import leo.modules.output.LPoutput.OldLpDatastructures.LPSignature.{eqImp, lpEm, lpLorElimMulti, lpLorIntro2, lpLorIntroMulti, lpLorelim}
-import leo.modules.output.LPoutput.LPoutput.{ParentInfo, abbreviationFormulaeFile}
-import leo.modules.saturatedUserSignature
-
-import scala.collection.mutable
 
 /** Modular encoding of proofs
   *
@@ -24,27 +18,19 @@ import scala.collection.mutable
 
 object ModularProofEncoding {
 
-  private val arithmeticSimpRuleHeads: Set[Signature.Key] = Set(
-    HOLDifference.key,
-    HOLLessEq.key,
-    HOLGreater.key,
-    HOLGreaterEq.key
-  )
-
-  private def literalContainsArithmeticSimpHead(lit: Literal): Boolean =
-    lit.left.symbols.distinct.exists(arithmeticSimpRuleHeads) ||
-      lit.right.symbols.distinct.exists(arithmeticSimpRuleHeads)
-
-  private def simplificationNeedsArithmeticTactic(before: Seq[Literal], after: Seq[Literal]): Boolean =
-    (before.iterator ++ after.iterator).exists(literalContainsArithmeticSimpHead)
-
   ////////////////////////////////////////////////////////////////
   ////////// Additional Leo-III Inferences
   ////////////////////////////////////////////////////////////////
 
   def encPolaritySwitch(child: ClauseProxy, parent: ClauseProxy, parentNameLpEnc: lpTerm, sig: Signature): (lpProofScript) = {
 
-    val bVarMap = clauseVars2LP(parent.cl.implicitlyBound, sig, Set.empty)._2
+    val bVarMap = clauseVars2LP(child.cl.implicitlyBound, sig, Set.empty)._2
+    // Match the type binder names and order used by ClauseEncoding for the declaration.
+    val childTypeVars = child.cl.typeVars.reverse.map { scope =>
+      val name = NewLpDatastructures.TypeEncoding.tyVar2LP(scope)
+      scope -> lpConstantTerm(name.value)
+    }
+    val typeVarMap = childTypeVars.toMap
 
     var allSteps: Seq[lpProofScriptStep] = Seq.empty
     var allRewriteSteps: Seq[lpProofScriptStep] = Seq.empty
@@ -60,9 +46,10 @@ object ModularProofEncoding {
     //        iI) Rewrite the literal
     // 3. Apply the variables we abstracted over to the parent clause and refine with it
 
-    // 1. Abstract over free variables
-    val freeVarsChild = child.cl.implicitlyBound.map(var0 => lpUntypedVar(lpConstantTerm(bVarMap(var0._1))))
-    if (freeVarsChild.nonEmpty) allSteps = allSteps :+ lpAssume(freeVarsChild)
+    // 1. Introduce type variables before dependent term variables.
+    val childTermVars = child.cl.implicitlyBound.map { case (scope, _) => lpConstantTerm(bVarMap(scope)) }
+    val childBinders = childTypeVars.map(_._2) ++ childTermVars
+    if (childBinders.nonEmpty) allSteps = allSteps :+ lpAssume(childBinders)
 
     // 2. Apply polarity switch to the literals of the parent if applicable
     var litCount = 0
@@ -76,8 +63,12 @@ object ModularProofEncoding {
             val transfLit = Literal.apply(l,r,origLit.polarity)
 
             // i)  Define an equality term to rewrite (¬ a) = (¬ b) to a = b using the have tactic
-            val equalityToProve = lpOlTypedBinaryConnectiveTerm(lpEq,lpOtype,lpOlTypedBinaryConnectiveTerm(lpEq,lpOtype,encLeft,encRight),term2LP(asTerm(origLit),bVarMap,sig)._1)
-            val polaritySwitchStep = lpRefine(polaritySwitchEqLit.instanciate(encLeft,encRight))
+            val childEquality = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype, encLeft, encRight)
+            val parentEquality = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype,
+              lpOlUnaryConnectiveTerm(lpNot, encLeft), lpOlUnaryConnectiveTerm(lpNot, encRight))
+            val equalityToProve = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype, childEquality, parentEquality)
+            val polaritySwitchStep = lpRefine(lpFunctionApp(lpStd_eq_sym.name,
+              Seq(polaritySwitchEqLit.instanciate(encLeft, encRight))))
             val polaritySwitchName = s"PolaritySwitch_lit$litCount"
             val havePolaritySwitchStep = lpHave(polaritySwitchName,equalityToProve.prf,lpProofScript(Seq(polaritySwitchStep)))
             allSteps = allSteps :+ havePolaritySwitchStep
@@ -86,7 +77,8 @@ object ModularProofEncoding {
             val posInClause = findLitInClause(transfLit,child.cl)
             val patternVar = lpOlUntypedVar(lpOlConstantTerm("x"))
             assert(posInClause.length == 1, "application to more than once literals not encoded yet, should already work though, remove Seq in position argument and test")
-            val rewritePattern = generateClausePatternTerm(Seq(posInClause.head),child.cl.lits.length,None,patternVar)
+            val rewritePattern = generateClausePatternTerm(Seq(posInClause.head), child.cl.lits.length,
+              patternVar = patternVar, polarity = origLit.polarity)
             val rewriteStep = lpRewrite(rewritePattern,lpConstantTerm(polaritySwitchName))
             allRewriteSteps = allRewriteSteps :+ rewriteStep
 
@@ -120,90 +112,13 @@ object ModularProofEncoding {
     }
     allSteps = allSteps ++ allRewriteSteps
 
-    // 3. Apply the variables we abstracted over to the parent clause and refine with it
-    allSteps = allSteps :+ lpRefine(lpFunctionApp(parentNameLpEnc, freeVarsChild))
+    // 3. Negation removal preserves the clause variables. Pass them in the parent's binder order.
+    val parentTypeArgs = parent.cl.typeVars.reverse.map(typeVarMap)
+    val parentTermArgs = parent.cl.implicitlyBound.map { case (scope, _) => lpConstantTerm(bVarMap(scope)) }
+    allSteps = allSteps :+ lpRefine(lpFunctionApp(parentNameLpEnc, parentTypeArgs ++ parentTermArgs))
 
     (lpProofScript(allSteps))
     }
-
-  def initialEncUnclausified(parent: Clause, child: Clause, sig: Signature)={
-    val bVars = clauseVars2LP(child.implicitlyBound ++ parent.implicitlyBound, sig, Set.empty)._2
-    val encParent = term2LP(Clause.asTerm(parent),Map.empty,sig)._1
-    val encChild = term2LP(Clause.asTerm(child),bVars,sig)._1
-    val (childUnquantified, childOuterQuantified) = findBeginningVariables(encChild)
-    (encParent, encChild, childUnquantified, childOuterQuantified)
-  }
-
-  def findBeginningVariables(t: lpOlTerm, accVars: Seq[lpOlTypedVar] = Seq.empty):(lpOlTerm,Seq[lpOlTypedVar])={
-    t match {
-      case lpOlMonoQuantifiedTerm(`lpOlForAll`,v0,t0,_) =>
-        findBeginningVariables(t0, accVars :+ v0)
-      case lpOlBoundTerm(`lpOlForAll`,v0,t0) =>
-        findBeginningVariables(t0, accVars ++ v0)
-      case _ => (t, accVars)
-    }
-  }
-
-  def EncDefExSimp(child: ClauseProxy, parent: ClauseProxy, defRuleDefined: Boolean, additionalInfoSimp: Boolean, reducedTerm0: Option[Literal], applyAllDefsTacName: String, parentNameLpEnc: lpTerm, sig: Signature):(Seq[lpProofScriptStep],Option[String]) = {
-
-    // Encoding of the application of the EP rule defexp_and_simp_and_etaexpand (Definition expansion)
-    // The modular proof script can consist of the following steps:
-    // 1. If definitions are defined, exhausitively apply them using rewrite
-    // 2. If simplifications were applies, verify them using the encoding of (SIMP)
-    // 3. Refine with the last step
-
-    // todo: test if we also need to handle <=> and <~> specifically
-
-    // cosntruct the tactic applying all the occuring definitions val sName = lpEscapeName(symbol.name, sig, false)
-    val allSymbols = saturatedUserSignature(Clause.symbols(parent.cl).distinct)(sig)
-    val keysWithDefn = allSymbols.filter(k => sig(k).hasDefn).toList
-    val allDefs = keysWithDefn.map(key => s"${lpEscapeName(sig.apply(key).name, sig, false)}_def") //todo: have a unified name generation method for def file generation and this
-
-
-    if(keysWithDefn.length <= 5){
-
-      val (encParent,encChild, _, _) =  initialEncUnclausified(parent.cl, child.cl, sig)
-      Out.lp_debug_info(s"Encoding defExSimp of ${encParent.pretty} to ${encChild.pretty}")
-      val reducedTerm = if (reducedTerm0.isDefined) reducedTerm0.get else throw new Exception(s"LP-Encoding: Trying to encode DefExSimp but reduced Term derived by Leo-III is not defined")
-      val encExpTerm = term2LP(asTerm(reducedTerm),Map.empty,sig,Set(),false)._1
-      Out.lp_debug_info(s"parent: ${Clause.asTerm(parent.cl)}")
-      Out.lp_debug_info(s"expanded term: ${asTerm(reducedTerm)}")
-      Out.lp_debug_info(s"child: ${child.cl}")
-
-      //Out.lp_debug_info(s"Contains <= ? ${parent.cl.lits.flatMap(symbols(_)).contains(sig("<=").key)}")
-
-      val (defExpStep, appliedParent) : (Seq[lpProofScriptStep],lpTerm) =
-        if (allDefs.nonEmpty){
-          val haveStepName = "defExpStep"
-          val assumptionName = lpConstantTerm("h")
-          val applyParentToStep = lpFunctionApp(lpConstantTerm(haveStepName),Seq(parentNameLpEnc))
-          //val applyDefExp = Seq(lpEval(lpOlConstantTerm(applyAllDefsTacName)))
-          val allDefsInRW = allDefs.map(defName => lpRewrite(None, lpOlConstantTerm(s"${abbreviationFormulaeFile}" + defName)).olUsrTac)
-          val applyAllDefsTact: lpProofScriptStep = lpRepeat(allDefsInRW.reduceRight((r1: lpProofScriptStep, r2: lpProofScriptStep) => lpTacBinaryConnectiveTerm(lpOrElseTac, r1, r2))).asUserTac
-          val applyDefExp = Seq(lpEval(applyAllDefsTact))
-          val (assumeStep, refineStepHave): (lpAssume, lpRefine) = {
-            (lpAssume(Seq(assumptionName)), lpRefine(assumptionName))
-          }
-          (Seq(lpImpHaveStepConstructor(haveStepName, Seq(), encParent, encExpTerm,(applyDefExp ++ Seq(assumeStep,refineStepHave)))),applyParentToStep)
-        }else (Seq(),parentNameLpEnc)
-
-      val (maybeSimpStep, refineName) : (Seq[lpHave],lpTerm) = if (encExpTerm != encChild){
-        // Use the encoding of formula simplification to generate the proofs
-        // We only need the exhaustive simplification step, as the implicit transformations will only occur when operating on literals
-        val needsArithmeticTactic = simplificationNeedsArithmeticTactic(Seq(reducedTerm), child.cl.lits)
-        val (simpStep, simpStepName) = encSimpProofSubstep(Seq.empty, encExpTerm, encChild, useArithmeticTactic = needsArithmeticTactic)
-        (Seq(simpStep), lpFunctionApp(lpConstantTerm(simpStepName),Seq(appliedParent)))
-      }else (Seq(), appliedParent)
-
-      val refineStep = lpRefine(refineName)
-
-      ((defExpStep ++ maybeSimpStep) :+ refineStep, None)
-
-    }else{
-      Out.lp_debug_info(s"Skipping DefExp with more than 20 definitions (${keysWithDefn.length})")
-      (Seq(), Some("Skipping DefExp with more than 50 definitions"))
-    }
-  }
 
   ////////////////////////////////////////////////////////////////
   ////////// Extensionality
@@ -250,8 +165,7 @@ object ModularProofEncoding {
 
     val allFreeVars = editedLiterals.flatMap(pair => pair._2.fv) ++ child.cl.implicitlyBound
     val bVarMap = clauseVars2LP(allFreeVars, sig, Set.empty)._2
-    val encParent = clause2LP(parent.cl, Set(), sig)._1
-    val impBoundParent = encParent.impBoundVars
+    val parentLits = clause2LP0(parent.cl, bVarMap, sig, Set.empty)._1.args
     Out.lp_debug_info(s"Amount of edited Literals detected: ${editedLiterals.length}")
 
     // Check if we will need to do a permutation
@@ -273,15 +187,27 @@ object ModularProofEncoding {
     /////////////////////////////////////////////////////
     //// 1. Abstract over free variables
 
-    val freeVarsChild = child.cl.implicitlyBound.map(var0 => lpUntypedVar(lpConstantTerm(bVarMap(var0._1))))
-    val initialStep = if (freeVarsChild.nonEmpty) Seq(lpAssume(freeVarsChild)) else Seq()
+    def typeVarName(scope: Int): String = NewLpDatastructures.TypeEncoding.tyVar2LP(scope).value
 
-    // Instantiate the initial state
+    val childTypeScopes = child.cl.typeVars.reverse
+    val parentTypeScopes = parent.cl.typeVars.reverse
+    val childTypeBinders = childTypeScopes.map(scope => lpConstantTerm(typeVarName(scope)))
+    val childTermBinders = child.cl.implicitlyBound.map { case (scope, _) => lpConstantTerm(bVarMap(scope)) }
+    val childBinders = childTypeBinders ++ childTermBinders
+    val introduction = if (childBinders.nonEmpty) Seq(lpAssume(childBinders)) else Seq.empty
+
+    // A type can disappear when both sides ignore the argument introduced by PFE.
+    val missingTypeDefinitions = parentTypeScopes.diff(childTypeScopes).map { scope =>
+      lpSetTac(typeVarName(scope), lpItype)
+    }
+    val parentTypeArgs = parentTypeScopes.map(scope => lpConstantTerm(typeVarName(scope)))
+    val parentTermArgs = parent.cl.implicitlyBound.map { case (scope, _) => lpConstantTerm(bVarMap(scope)) }
+
     val initialState = funcExtState(
-      currParentLits = encParent.lits,
+      currParentLits = parentLits,
       currentUnencParent = parent.cl.lits,
-      lastStepName = lpFunctionApp(parentNameLpEnc, liftVarsToMeta(impBoundParent)),
-      allSteps = initialStep,
+      lastStepName = lpFunctionApp(parentNameLpEnc, parentTypeArgs ++ parentTermArgs),
+      allSteps = introduction ++ missingTypeDefinitions,
       literalsToEqRW = Seq(),
       cantEncode = None
     )
@@ -451,6 +377,13 @@ object ModularProofEncoding {
 
   def encBoolExt(child: ClauseProxy, parent: ClauseProxy, parentNameLpEnc: lpTerm, addInfo: Set[(Literal,Seq[Literal])], sig: Signature): (lpProofScript, Option[String]) = {
 
+    if (parent.cl.lits.length > 1) {
+      return (lpProofScript(Seq.empty), Some("Encoding of boolExt in LP for clauses with more than one literal not encoded yet"))
+    }
+    if (addInfo.isEmpty) {
+      return (lpProofScript(Seq.empty), Some("Missing BoolExt literal transition metadata"))
+    }
+
     val bVarMap = clauseVars2LP(child.cl.implicitlyBound, sig, Set.empty)._2
 
     var allSteps: Seq[lpProofScriptStep] = Seq.empty
@@ -464,9 +397,14 @@ object ModularProofEncoding {
     // 5. If the order of literals was changed, generate a transform rule and apply it to permute the literals
     // 6. Refine with the last proven step
 
-    // 1. Abstract over free variables
-    val freeVarsChild = child.cl.implicitlyBound.map(var0 => lpUntypedVar(lpConstantTerm(bVarMap(var0._1))))
-    if (freeVarsChild.nonEmpty) allSteps = allSteps :+ lpAssume(freeVarsChild)
+    // 1. Introduce type variables before dependent term variables.
+    val childTypeVars = child.cl.typeVars.reverse.map { scope =>
+      val name = NewLpDatastructures.TypeEncoding.tyVar2LP(scope)
+      scope -> lpConstantTerm(name.value)
+    }
+    val childTermVars = child.cl.implicitlyBound.map { case (scope, _) => lpConstantTerm(bVarMap(scope)) }
+    val childBinders = childTypeVars.map(_._2) ++ childTermVars
+    if (childBinders.nonEmpty) allSteps = allSteps :+ lpAssume(childBinders)
 
     // For each affected literal we need to choose the correct encoding ( PBE l , PBE r , NBE p or NBE n ) and instantiate it and use it to define a new hypothesis
     // Therefore we find out what literals of the parent were transformed to what literals in the child
@@ -501,16 +439,13 @@ object ModularProofEncoding {
     // 5. If the order of literals was changed, generate a transform rule and apply it to permute the literals
     // todo
 
-    if (parent.cl.lits.length > 1) {
-      (lpProofScript(Seq.empty),Some(s"Encoding of boolExt in LP for clauses with more than one literal not encoded yet"))
-    }
-    else {
-      allSteps = allSteps :+ lpRefine(lpFunctionApp(transitions.head, Seq(lpFunctionApp(parentNameLpEnc, freeVarsChild))))
-      val proof = lpProofScript(allSteps)
-
-      // 6. Refine with the last proven step
-      (proof, None)
-    }
+    // 6. Apply the parent proof in its binder order and refine with the selected lemma.
+    val typeVarMap = childTypeVars.toMap
+    val parentTypeArgs = parent.cl.typeVars.reverse.map(typeVarMap)
+    val parentTermArgs = parent.cl.implicitlyBound.map { case (scope, _) => lpConstantTerm(bVarMap(scope)) }
+    val parentProof = lpFunctionApp(parentNameLpEnc, parentTypeArgs ++ parentTermArgs)
+    allSteps = allSteps :+ lpRefine(lpFunctionApp(transitions.head, Seq(parentProof)))
+    (lpProofScript(allSteps), None)
   }
 
 
@@ -518,629 +453,14 @@ object ModularProofEncoding {
   ////////// Primary Inference Rules
   ////////////////////////////////////////////////////////////////
 
-  /*
-  def encPara(child: ClauseProxy, parents: Seq[ClauseProxy], parentNames:  Seq[lpConstantTerm], info0: Option[AddInfoPara], sig: Signature): (lpProofScript, Option[String]) = {
-    val info = info0.getOrElse(throw new Exception(s"no additional infomration for the encoding of paramodulation was provided"))
 
-    ////////////////////////////
-    // 0. Find out if the resulting clause was simplified -> if so, we split into two steps
-    if (info.preSimpClause.lits != child.cl.lits){
-      // first encode paramodulation itself to derive the non-simplified clause
-      val paraRes = encPara0(info.preSimpClause,parents,parentNames,info,sig)
-      val paraStep = lpConstantTerm(s"...")
-      // then prove the simplified clause based on the non-simplified one
-      val simpRes = newSimpEncoding(child.cl,info.preSimpClause,paraStep,sig)
-      throw new Exception(s"unfinished")
-    }else{
-      // straight forward to prove the clause...
-      encPara0(child.cl,parents,parentNames,info,sig)
-      throw new Exception(s"unfinished")
-    }
-  }
-
-   */
-
-  object ParamodEncoding {
-    // paramod-only data holders
-    final case class ParaWithClause(withLit: Literal, otherLits: Seq[lpOlTerm], enc: lpClauseInst, encWithLit: lpLiteral, name: lpTerm, currentRef: lpTerm, withLitIdx: Int, len: Int)
-    final case class ParaIntoClause(intoLit: Literal, enc: lpClauseInst, encIntoLit: lpLiteral, name: lpTerm, currentRef: lpTerm)
-    final case class ParaChildClause(uni: Literal, intoLit: Literal, enc: lpClauseInst, encUniLit: lpOlTerm, encIntoLit: lpLiteral, encPosUniLit: lpOlTerm, intoLitIdx: Int, len: Int)
-    final case class EncParaCtx(withC: ParaWithClause, intoC: ParaIntoClause, childC: ParaChildClause, bvars: Map[Int, String])
-    final case class EncParaProofSteps(transformIntoLitSteps: Seq[lpProofScriptStep], maybeFlipIntoLitStep: Seq[lpProofScriptStep], rewriteWithUniLit: lpRewrite, childIntoTermPattern: lpRewritePattern, vIntro1_intoClause_uniLit: lpFunctionApp, assumeUniConsT: lpAssume)
-
-    /**
-      * encPara — Outline of the encoded proof
-      *
-      * Notation:
-      *   - withClause / withLit: clause and literal used for rewriting.
-      *   - intoClause / intoLit: clause and literal that is rewritten.
-      *   - UF: the (positive) equality u = v that becomes the new unification constraint;
-      *     in the child clause it appears as ¬(u = v).
-      *
-      * Steps:
-      * 0) Assume all free variables of the child.
-      *
-      * 1) Ensure the rewrite literal is equational:
-      * If withLit is positive and non-equational, transform it into an equality in a separate sub-step.
-      *
-      * 2) Case split on UF (the equality u = v underlying the new constraint):
-      * A) Case UF is TRUE (u = v holds):
-      *       - If withClause has one literal:
-      *         Assume withLit; perform (i)–(ii); in (iii) refine using disjunction introduction from intoClause ∨ UF.
-      *       - If withClause has multiple literals, perform an inner case split on withLit:
-      *         A1) withLit TRUE:
-      *         Assume withLit; perform (i)–(ii); then introduce using the remaining withClause literals
-      *         together with (intoClause ∨ UF).
-      *         A2) “withClause without withLit” TRUE:
-      *         Assume the remaining withClause literals and introduce directly to match the goal’s prefix.
-      *         (i) Prepare the target (the intoLit in the child):
-      *         - If the intoLit in the child is non-equational, expand it to an equality.
-      *         - If the orientation differs from what we need, flip the equality.
-      *           (ii) Rewrite the targeted subterm of intoLit:
-      *         - First using the (equational) withLit.
-      *         - Then using UF (u = v).
-      *           (iii) Close by disjunction introduction
-      *  B) Case UF is FALSE (¬(u = v) holds):
-      *           Assume ¬(u = v) and close the goal by disjunction introduction with the assumed negated constraint.
-      *
-      * Notes:
-      *   - Rewriting under binders is not encoded; if the target position lies under a binder, we return a “can’t encode” result.
-      */
-    def encPara(child: Clause, parentWithClause: ParentInfo, parentIntoClause: ParentInfo, info: AddInfoPara, sig: Signature): (lpProofScript, Option[String]) = {
-
-      // todo: review the saved inforamation and weather we need all of it
-
-      ////////////////////////////
-      // Encodings and prelim
-      // todo: prelim cheks: child has at least two literals, UC is equational, check the indices here too
-
-      val ctxt = encParaClauses(child, parentWithClause, parentIntoClause, info, sig) match {
-        case Left(error) => throw new Exception(error)
-        case Right(value) => value
-      }
-
-      // Create a pattern for the target sub-term of the intoLit in the child
-      val childIntoTermPattern = generateParaIntoSubTermPattern(ctxt, info, sig) match {
-        case Left(error) => return (lpProofScript(Seq.empty), Some(error))
-        case Right(value) => value
-      }
-
-
-      ////////////////////////////
-      // 0) Assume free variables
-      val assumeVarsStep = assumeClauseVars(ctxt.childC.enc)
-
-      ////////////////////////////
-      // 1) Ensure the rewrite literal is equational
-      val (updatedWithCl, stepWithLit2Eq) = withCl2eq(ctxt.withC) match {
-        case Left(error) => throw new Exception(error)
-        case Right(value) => value
-      }
-      val newCtxt = ctxt.copy(withC = updatedWithCl)
-
-      ////////////////////////////
-      // 2) Case split on UF (the equality u = v underlying the new constraint):
-      //    A) Assume that the UF holds
-
-      // generate some proof snippets concerning the UF
-      val (assumeUniConsT, rewriteWithUniLit, vIntro1_intoClause_uniLit) = branchUniLitTrue_prelim(newCtxt, info, childIntoTermPattern)
-
-      // Prepare the intoLit in the child (if necessary, carry out transform and flip steps)
-      val transformIntoLitSteps = transformIntoLit(newCtxt)
-      val maybeFlipIntoLitStep = flipIntoLit(newCtxt, info, useFallback = true)
-
-      // Combine the proof snippets that do not depend on the length of the with Literal:
-      val proofBricks = EncParaProofSteps(transformIntoLitSteps, maybeFlipIntoLitStep, rewriteWithUniLit, childIntoTermPattern, vIntro1_intoClause_uniLit, assumeUniConsT)
-
-      // construct the proof-branch for UF holding depending on the length of the withClause
-      val caseUniLitTrue = if (newCtxt.withC.len > 1) {
-        branchUniLitTrue_longerWithClause(newCtxt, info, proofBricks)
-      } else {
-        branchUniLitTrue_unaryWithClause(newCtxt, info, proofBricks)
-      }
-
-      ////////////////////////////
-      // 2 B) Case UF is FALSE (¬(u = v) holds)
-      val caseUniLitFalse: lpProofScript = branchUniLitFalse(newCtxt.childC)
-
-      // Finish 2 by combining the proof scripts for the case split
-      val ufTrueOrFalse = lpFunctionApp(lpLorelim.name, Seq(lpFunctionApp(lpEm.name, Seq(newCtxt.childC.encPosUniLit)), lpWildcard, lpWildcard))
-      val caseSplitUniLit = lpRefine(ufTrueOrFalse, Seq(caseUniLitTrue, caseUniLitFalse))
-
-      val proof = lpProofScript(assumeVarsStep ++ stepWithLit2Eq :+ caseSplitUniLit)
-      (proof, None)
-    }
-
-    // helpers
-    private def encParaClauses(child: Clause, parentWithClause: ParentInfo, parentIntoClause: ParentInfo, info: AddInfoPara, sig: Signature):
-    Either[String, EncParaCtx] = {
-
-      // extract clauses and names
-      val withClause = parentWithClause.clPr.cl
-      val withClauseName = parentWithClause.lpName
-      // The variable names in the into clause are consistent with the ones used in the child, the one in the parent may not be
-      val intoClause = info.intoClause
-      val intoClauseName = parentIntoClause.lpName
-
-      // extract specific literals
-      // check that the provided indices are in range
-      val childIndexIntoLit = (withClause.lits.length - 1) + info.intoIndex
-
-      def inRange(who: String, idx: Int, size: Int): Either[String, Unit] = if (0 <= idx && idx < size) Right(()) else Left(s"$who index $idx out of range (${size - 1})")
-
-      val validation = for {
-        _ <- inRange("withLit", info.withIndex, withClause.lits.length)
-        _ <- inRange("intoLit", info.intoIndex, intoClause.lits.length)
-        _ <- inRange("intoLit in child", childIndexIntoLit, child.lits.length)
-        _ <- Either.cond(child.lits.nonEmpty, (), "child has no literals")}
-      yield ()
-      validation match {
-        case Left(err) => return Left(err)
-        case Right(_) => ()
-      }
-      val withLit = withClause.lits(info.withIndex)
-      val intoLit = intoClause.lits(info.intoIndex)
-      val intoLitChild = child.lits(childIndexIntoLit)
-      val uniLit = child.lits.last
-
-      // encodings
-      val (bVarsMap, clauses) = lpClauseInst.apply_to_set(Seq(intoClause, withClause), sig)
-      val encWithClause = clauses(1)
-      val encIntoClause = clauses(0)
-      val encWithLit = lpLiteral(encWithClause.lits(info.withIndex))
-      val encOtherLitsWithClause = encWithClause.lits.patch(info.withIndex, Nil, 1)
-      val encChildClause = lpClauseInst(child, sig)
-      val encUniLit = encChildClause.lits.last
-      val encPosUniLit = encUniLit match {
-        case lpOlUnaryConnectiveTerm(`lpNot`, nonNegLit) => nonNegLit
-        case _ => return Left(s"uni lit ${encUniLit.pretty} should be negated but is not")
-      }
-      // use fresh encoding rather than just pattern matching the encoded lits in order to avoid implicit lifitng via the
-      // translation (this can falsify comparisons needed to detect literal flips later)
-      val encIntoLitIntoClause = lpLiteral(intoClause.lits(info.intoIndex),bVarsMap,sig)
-      val encIntoLitChild = lpLiteral(child.lits(childIndexIntoLit),bVarsMap,sig)
-
-      // get the lengths
-      val withClauseLen = withClause.lits.length
-      val childLen = child.lits.length
-
-      // instanciation of RW clause
-      val instWithClause = lpFunctionApp(withClauseName, encWithClause.metaVars)
-      val instIntoClause = lpFunctionApp(intoClauseName, encIntoClause.metaVars)
-
-      val withClauseObject = ParaWithClause(withLit, encOtherLitsWithClause, encWithClause, encWithLit, withClauseName, instWithClause, info.withIndex, withClauseLen)
-      val intoClauseObject = ParaIntoClause(intoLit, encIntoClause, encIntoLitIntoClause, intoClauseName, instIntoClause)
-      val childClauseObject = ParaChildClause(uniLit, intoLitChild, encChildClause, encUniLit, encIntoLitChild, encPosUniLit, childIndexIntoLit, childLen)
-
-      Out.lp_debug_info(s"Rewriting ${intoClauseObject.enc.lits(info.intoIndex).pretty} in ${intoClauseObject.enc.term.pretty}")
-      Out.lp_debug_info(s"With ${withClauseObject.encWithLit.term.pretty} in ${withClauseObject.enc.term.pretty}")
-      Out.lp_debug_info(s"Resulting in ${childClauseObject.enc.term.pretty} (with uni const ${childClauseObject.encUniLit.pretty})")
-
-      Right(EncParaCtx(withClauseObject, intoClauseObject, childClauseObject, bVarsMap))
-    }
-
-    // implicit transformations
-
-    private def withCl2eq(withCl: ParaWithClause): Either[String, (ParaWithClause, Seq[lpProofScriptStep])] = {
-
-      if (withCl.withLit.equational) Right((withCl, Seq.empty))
-      else {
-        Out.lp_debug_info(s"withLit needs to be transformed to equational form ...")
-        if (!withCl.withLit.polarity) Left("Error in Lambdapi encoding: trying to encode paramodulation with negative non-equational RW-lit")
-        else {
-          // Construct equational withLit and new clause
-          //val encEqWithLit = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype, withCl.encWithLit.term, lpOlTop)
-          val encEqWithLit = lpLiteral(withCl.encWithLit.left, lpOlTop, lpOtype, true, true)
-          val newEncWithLits = withCl.enc.lits.updated(withCl.withLitIdx, encEqWithLit.term)
-          val newWithClause = lpClauseInst(lpOlUntypedBinaryConnectiveTerm_multi(lpOr, newEncWithLits), newEncWithLits, withCl.enc.vars)
-
-          // Carry out transformation in a sub-step
-          val nameHaveEqWithClause = "equationalWithClause"
-          val withClausePattern = generateClausePatternTerm(Seq(withCl.withLitIdx), withCl.len)
-          val rwWithLit2eq = lpRewrite(withClausePattern, lpSimp_eqTop.name)
-          val refWithLit2Eq = lpRefine(withCl.currentRef)
-          val haveEqRwLit = lpHave(nameHaveEqWithClause, newWithClause.term.prf, lpProofScript(Seq(rwWithLit2eq, refWithLit2Eq)))
-          val commentStep = lpProofScriptCommentLine(s"Transform withLiteral to an equation")
-
-          Out.lp_debug_info(s"Transformed to new withLit: ${encEqWithLit.term.pretty} (in subStep $nameHaveEqWithClause)")
-          val updatedWithCl = ParaWithClause(withCl.withLit, withCl.otherLits, newWithClause, encEqWithLit, withCl.name, lpConstantTerm(nameHaveEqWithClause), withCl.withLitIdx, withCl.len)
-          Right((updatedWithCl, Seq(commentStep, haveEqRwLit)))
-        }
-      }
-    }
-
-    private def transformIntoLit(ctxt: EncParaCtx): Seq[lpProofScriptStep] = {
-      val childCl = ctxt.childC
-      if (ctxt.intoC.intoLit.equational && !childCl.intoLit.equational) {
-        Out.lp_debug_info(s"intoLit in child needs to be transformed to equational form ...")
-        val expandPattern = generateClausePattern(Seq(childCl.intoLitIdx), childCl.len, childCl.intoLit.polarity)
-        val expandStep = lpRewrite(Some(lpRewritePattern(expandPattern)), lpSimp_eqTop.name, true)
-        val addComment = lpProofScriptCommentLine("Target literal needs expansion to equational form")
-
-        Seq(addComment, expandStep)
-      } else {
-        Seq.empty
-      }
-    }
-
-    private def flipIntoLit(ctxt: EncParaCtx, info: AddInfoPara, useFallback: Boolean = false): Seq[lpProofScriptStep] = {
-
-      val writeIntoLhs = if (info.intoSide) true else false
-      val intoLitInChildNeedsflip = if (writeIntoLhs) !alphaEquivalent(ctxt.intoC.encIntoLit.right, ctxt.childC.encIntoLit.right) else !alphaEquivalent(ctxt.intoC.encIntoLit.left, ctxt.childC.encIntoLit.left)
-      if (intoLitInChildNeedsflip) {
-        Out.lp_debug_info(s"intoLit in child needs to be flipped")
-        val flipPattern = generateClausePattern(Seq(ctxt.childC.intoLitIdx), ctxt.childC.len, ctxt.childC.intoLit.polarity)
-        val ordinaryFlipStep = lpRewrite(Some(lpRewritePattern(flipPattern)), flipLiteral.instanciate(ctxt.intoC.encIntoLit.tyLhs))
-        val flipStep =
-          if (useFallback && ctxt.intoC.encIntoLit.tyLhs.isInstanceOf[lpOlFunctionType]) {
-            lpRewriteWithDepArrowFallback(ordinaryFlipStep.rewritePattern0, ordinaryFlipStep.rewriteTerm, ordinaryFlipStep.rwRhs)
-          } else ordinaryFlipStep
-        Seq(lpProofScriptCommentLine("Target literal needs to be flipped"), flipStep)
-      } else Seq.empty
-    }
-
-    // encode branches of the cases
-
-    private def branchUniLitFalse(childCl: ParaChildClause) = {
-      val nameUniLit = lpConstantTerm("uniLitInEq")
-      val assumeUniLit = lpAssume(Seq(nameUniLit))
-      val orIntro: lpTerm = if (childCl.enc.lits.length > 2) lpLorIntroMulti.instanciate(childCl.enc.lits.init, Seq(childCl.encUniLit), Seq.empty) else lpLorIntro2.name
-      lpProofScript(Seq(assumeUniLit, lpRefine(lpFunctionApp(orIntro, Seq(nameUniLit)))))
-    }
-
-    private def branchUniLitTrue_prelim(ctxt: EncParaCtx, info: AddInfoPara, childIntoTermPattern: lpRewritePattern): (lpAssume, lpRewrite, lpFunctionApp) = {
-      val EncParaCtx(withCl, intoCl, childCl, bVarsMap) = ctxt
-      // assume the UC
-      val nameUniConsT = lpConstantTerm("uniConsEq")
-      val assumeUniConsT = lpAssume(Seq(nameUniConsT))
-
-      // rewrite with uni lit
-      val rewriteTarget = if (info.withSide) withCl.encWithLit.left else withCl.encWithLit.right
-      val uniLitLhs = lpLiteral(childCl.encUniLit).left
-      val flipUniLit = (!alphaEquivalent(rewriteTarget, uniLitLhs))
-      if (flipUniLit) Out.lp_debug_info(s"Unification Constraint needs to be used in reversed (Lambdapi keyword left)!")
-      val rewriteWithUniLit = lpRewrite(Some(childIntoTermPattern), nameUniConsT, flipUniLit)
-
-      // regardless of the length of the withClause, we need to instanciate disjunction introduction to combine the intoClause literals and the uniLit
-      val vIntro1_intoClause_uniLit = lpFunctionApp(lpLorIntroMulti.instanciate(Seq.empty,intoCl.enc.lits, Seq(childCl.encUniLit)), Seq(intoCl.currentRef))
-      (assumeUniConsT, rewriteWithUniLit, vIntro1_intoClause_uniLit)
-    }
-
-    private def branchUniLitTrue_longerWithClause(ctxt: EncParaCtx, info: AddInfoPara, proofBricks: EncParaProofSteps): lpProofScript = {
-
-      Out.lp_debug_info(s"The With clause is not unary")
-
-      // extract the necessary proof snippets
-      val EncParaProofSteps(transformIntoLitSteps, maybeFlipIntoLitStep, rewriteWithUniLit, childIntoTermPattern, vIntro1_intoClause_uniLit, assumeUniConsT) = proofBricks
-
-      // case withLit
-      val nameWithLit = lpConstantTerm("withLit")
-      val assumeWithLit = lpAssume(Seq(nameWithLit))
-      // like in the base case, we can not rewrite with the with-Lit
-      val rewriteWithWithLit = lpRewrite(Some(childIntoTermPattern), nameWithLit, info.withSide)
-      // use disjunction introduction to account for the other lits in the withClause
-      val vIntroWithClause = lpLorIntroMulti.instanciate(ctxt.withC.otherLits, ctxt.intoC.enc.lits :+ ctxt.childC.encUniLit, Seq.empty)
-      val refineStepCaseWithLit = lpRefine(lpFunctionApp(vIntroWithClause, Seq(vIntro1_intoClause_uniLit)))
-      // combine all of these steps into one step
-      val caseWithLit = lpProofScript((assumeWithLit +: transformIntoLitSteps) ++ maybeFlipIntoLitStep ++ Seq(lpProofScriptCommentLine("Rewrite parent with with-literal"), rewriteWithWithLit, lpProofScriptCommentLine("Rewrite parent with unification constraint"), rewriteWithUniLit, refineStepCaseWithLit))
-
-      // case rest of with clause
-      val nameWithClauseWithoutLit = lpConstantTerm("otherLitsWithClause")
-      val assumeWithClauseWithoutLit = Seq(lpAssume(Seq(nameWithClauseWithoutLit)))
-      // refine with disjunction introduction based on the literals
-      val vIntro_withClauseWithoutLit = lpLorIntroMulti.instanciate(Seq.empty,ctxt.withC.otherLits, ctxt.childC.enc.lits.drop(ctxt.withC.otherLits.length))
-      val refineStepCaseWithClauseWithoutLit = lpRefine(lpFunctionApp(vIntro_withClauseWithoutLit, Seq(nameWithClauseWithoutLit)))
-      val caseWithClauseWithoutLit = lpProofScript(assumeWithClauseWithoutLit :+ refineStepCaseWithClauseWithoutLit)
-
-      // combining the branches
-      val caseSplitWithClause = lpFunctionApp(lpLorElimMulti.instanciate(info.withIndex, ctxt.withC.enc.lits, None), Seq(ctxt.withC.currentRef, lpWildcard, lpWildcard))
-      val proofCaseSplitWithClause = lpRefine(caseSplitWithClause, Seq(caseWithLit, caseWithClauseWithoutLit))
-      lpProofScript(Seq(assumeUniConsT) ++ Seq(proofCaseSplitWithClause))
-    }
-
-    def branchUniLitTrue_unaryWithClause(ctxt: EncParaCtx, info: AddInfoPara, proofBricks: EncParaProofSteps): lpProofScript = {
-
-      Out.lp_debug_info(s"The With clause is unary")
-
-      val refineStep = lpRefine(proofBricks.vIntro1_intoClause_uniLit)
-      // We can directly rewrite with the instantiated RW clause
-      val rewriteWithWithClause = lpRewrite(Some(proofBricks.childIntoTermPattern), ctxt.withC.currentRef, info.withSide)
-      lpProofScript(Seq(proofBricks.assumeUniConsT) ++ proofBricks.transformIntoLitSteps ++ proofBricks.maybeFlipIntoLitStep ++ Seq(lpProofScriptCommentLine("Rewrite parent with with-literal"), rewriteWithWithClause, lpProofScriptCommentLine("Rewrite parent with unification constraint"), proofBricks.rewriteWithUniLit, refineStep))
-    }
-
-    // misc
-
-    def generateParaIntoSubTermPattern(ctxt: EncParaCtx, info: AddInfoPara, sig: Signature): Either[String, lpRewritePattern] = {
-      val intoCl = ctxt.intoC
-
-      // extract the meta-information about the intoLit needed to generate the pattern
-      // todo: maybe use the lpLit encoding of intoLit instead?
-      val (intoLitSide, intoLitLhsTy) = if (intoCl.intoLit.equational) {
-        val encType = ctxt.intoC.encIntoLit.tyLhs
-        (Some(info.intoSide), encType)
-      } else (None, lpOtype)
-      val intoLitSideTerm = if (info.intoSide) intoCl.intoLit.left else intoCl.intoLit.right
-      // construct the pattern for the subterm we are rewriting
-      val (encPattern, _, cantEncodeRwPattern) = leoPosition2LpPattern(intoLitSideTerm, info.intoPosition, sig)
-      cantEncodeRwPattern match {
-        case Some(error) =>
-          Out.lp_debug_info(s"unable to encode rewrite pattern as it attempts to rewrite under binder")
-          Left(error)
-        case None =>
-          val childIntoTermPattern = generateWrapperPattern(ctxt.childC.intoLitIdx, ctxt.childC.len, intoCl.intoLit.polarity, intoLitSide, Some(intoLitLhsTy), encPattern)
-          Out.lp_debug_info(s"Pattern of targeted sub-term of intoLit in child: ${childIntoTermPattern.pretty}")
-          Right(lpRewritePattern(childIntoTermPattern))
-      }
-    }
-  }
-
-
-  def encEqFactLiterals(otherLit: Literal, maxLit: Literal, uc1Orig: Literal, uc2Orig: Literal, parent: Clause, child: Clause, bVarMap: Map[Int, String], sourceBefore: lpTerm, nameStep: lpOlTerm, sig: Signature): (lpProofScriptStep, Boolean) = {
-    var allSteps: Seq[lpProofScriptStep] = Seq.empty
-    val nameAssumption = lpOlConstantTerm("h1")
-    var lastStepName: lpTerm = nameAssumption
-    var canEncode: Boolean = true
-
-
-    var otherLit_l0: lpOlTerm = term2LP(otherLit.left, bVarMap, sig)._1
-    var otherLit_r0: lpOlTerm = term2LP(otherLit.right, bVarMap, sig)._1
-    var maxLit_l0: lpOlTerm = term2LP(maxLit.left, bVarMap, sig)._1
-    var maxLit_r0: lpOlTerm = term2LP(maxLit.right, bVarMap, sig)._1
-    val ty = if (maxLit.equational) maxLit.left.ty else asTerm(maxLit).ty
-    val encType = type2LP(ty, sig)
-    val (posOtherLit0, posMaxLit0) = (findLitInClause(otherLit, parent),findLitInClause(maxLit, parent))
-    assert(posMaxLit0.length == 1 && posOtherLit0.length == 1, "multiple occurences of max or alternative literal found in lpEncoidng") //todo: what does Leo do here?
-    var (posMaxLit, posOtherLit) = (posMaxLit0.head, posOtherLit0.head)
-    var lenParent = parent.lits.length
-    val polarityOfRule = maxLit.polarity
-
-    val otherLitEnc = if (otherLit.equational) {
-      val otherLitEq = lpOlTypedBinaryConnectiveTerm(lpEq,encType,otherLit_l0,otherLit_r0)
-      if (otherLit.polarity) otherLitEq else lpOlUnaryConnectiveTerm(lpNot,otherLitEq)
-    }else{
-      if (otherLit.polarity) otherLit_l0 else lpOlUnaryConnectiveTerm(lpNot,otherLit_l0)
-    }
-    val maxLitEnc = if (maxLit.equational) {
-      val maxLitEq = lpOlTypedBinaryConnectiveTerm(lpEq, encType, maxLit_l0, maxLit_r0)
-      if (maxLit.polarity) maxLitEq else lpOlUnaryConnectiveTerm(lpNot, maxLitEq)
-    } else {
-      if (maxLit.polarity) maxLit_l0 else lpOlUnaryConnectiveTerm(lpNot, maxLit_l0)
-    }
-    //val maxLitEq = lpOlTypedBinaryConnectiveTerm(lpEq, encType, maxLit_l, maxLit_r)
-    //val maxLitEnc = if (maxLit.polarity) otherLitEq else lpOlUnaryConnectiveTerm(lpNot, maxLitEq)
-    val parentEnc = clause2LP(parent, Set.empty, sig)._1
-    val parentLits = parentEnc.lits
-    var currentLits = parentLits
-    assert(otherLit.right.ty == maxLit.right.ty)
-    Out.lp_debug_info(s"Applying to parent ${parentEnc.pretty}")
-    Out.lp_debug_info(s"MaxLit is ${maxLitEnc.pretty}, OtherLit is ${otherLitEnc.pretty}")
-
-    // infer the other lit and the unification constraint in the child
-    val childOtherLitEnc = term2LP(asTerm(child.lits(lenParent - 2)),bVarMap,sig)._1
-    val childUc1Enc = term2LP(asTerm(uc1Orig),bVarMap,sig)._1
-    val childUc2Enc = term2LP(asTerm(uc2Orig),bVarMap,sig)._1
-
-    // Identify the two literals to be unified and compose a function proving the rule application including all necessary transformations:
-    //    a) If either of the literals is not equational, transform to the equational form with the correct polarity
-    //    b) If the order of the left- and right-hand sides in either of the literals has to changed in order for the encoded equal factoring rule to associate the sides correctly, apply eqSym_eq
-    //    b.5) apply permutation if necessary
-    //    c) Apply the appropriate version of equal factoring (EqFact_p or EqFact_n)
-    //    d) Prove the transformation to non-equational literals of any literals that are non-equational
-    //    e) If the order within any of the equality literals has changed after the rule application as a result of the term ordering, proof the transformation using eqSym_eq
-    //    f) If the order within any of the equality literals has changed after the rule application as a result of the term ordering, proof the transformation using eqSym_eq
-
-    //    a) If either of the literals is not equational, transform to the equational form with the correct polarity
-    // infer how the literals need to be transformed in order for the rule to be applied:
-    // check which of the sides of the other literal is paired with which of the sides of the max literal
-
-    // do all of the necessary trnasformations and construct the transformed literals
-    // - check weather you need to transform the other and max lit to equality
-    // - check weather you need to change polarity of the other or max lit
-    // - check weather you need to swap sides of the other lit
-    // -> all in one big transform-step
-    // based on the transformed literals, do the EqFact transformation
-    // based on the associated stuff in the literals in parent...
-    // ... transform back
-    // ... and decide weather you need a permutation
-
-    // infer weather a permutation will be needed
-    // construct the permutation necessary to move the max and other lit to the end in the right order
-    val indices = parent.lits.indices.toList
-    val permutaion = indices.filterNot(n => n == posMaxLit || n == posOtherLit) ++ Seq(posOtherLit, posMaxLit)
-    if (indices != permutaion) {
-      Out.lp_debug_info(s"need to apply permutatin: $permutaion")
-      val permStepName = "Permutation"
-      val permutedLits = permutaion.map(currentLits(_))
-      val permutationApp = permutationStepSkript(currentLits, permutedLits, lastStepName)
-      val permutationStep = lpHave("Permutation", lpOlUntypedBinaryConnectiveTerm_multi(lpOr, permutedLits).prf, lpProofScript(Seq(lpRefine(permutationApp))))
-      allSteps = allSteps :+ permutationStep
-      lastStepName = lpConstantTerm(permStepName)
-      Out.lp_debug_info(s"permutation applied")
-      currentLits = permutedLits
-    }
-
-    var allTransformSteps : Seq[lpProofScriptStep] = Seq.empty
-
-    val otherLitBeforeEqFact : (lpOlTerm, lpOlTerm, lpOlTerm) = {
-      if (!otherLit.equational){
-        val transformOtherLit0 = equationalForm(otherLitEnc,polarityOfRule)
-        val (newSteps, newCanEncode) = transformLiteral(transformOtherLit0._1,otherLitEnc,permutaion(posOtherLit),lenParent, useFallback = true)
-        allTransformSteps =  allTransformSteps ++ newSteps
-        if (!newCanEncode) {
-          canEncode = false
-          Out.lp_debug_info(s"unable to do eqFactoring transformation for other lit")
-        }
-        Out.lp_debug_info(s"transformed other literal to ${transformOtherLit0._1.pretty}")
-        transformOtherLit0
-      }else{
-        if (otherLit.polarity != polarityOfRule){
-          throw new Exception(s"when encoding equal factoring, wrong polarity of rule was encountered")
-        } else {
-          //    b) If the order of the left- and right-hand sides in either of the literals has to changed in order for the encoded equal factoring rule to associate the sides correctly, apply eqSym_eq
-          if ((otherLit.right == uc1Orig.left || otherLit.right == uc1Orig.right) && (otherLit.left == uc2Orig.left || otherLit.left == uc2Orig.right)) {
-            // flip the other literal
-            val flippedOtherLitEq = lpOlTypedBinaryConnectiveTerm(lpEq, encType, otherLit_r0, otherLit_l0)
-            val flippedOtherLit = if (polarityOfRule) flippedOtherLitEq else lpOlUnaryConnectiveTerm(lpNot,flippedOtherLitEq)
-            val rewriteStep = flipStep(posOtherLit, parent.lits.length, polarityOfRule, encType)
-            allTransformSteps = allTransformSteps :+ rewriteStep
-            Out.lp_debug_info(s"flipped other literal to ${flippedOtherLit.pretty}")
-            (flippedOtherLit,otherLit_r0,otherLit_l0)
-          } else (otherLitEnc,otherLit_l0,otherLit_r0)
-        }
-      }
-    }
-    val maxLitBeforeEqFact = {
-      if (!maxLit.equational) {
-        val transformMaxLit0 = equationalForm(maxLitEnc, polarityOfRule)
-        val (newSteps, newCanEncode) = transformLiteral(transformMaxLit0._1,maxLitEnc, permutaion(posMaxLit), lenParent, useFallback = true)
-        allTransformSteps = allTransformSteps ++ newSteps
-        if (!newCanEncode) {
-          canEncode = false
-          Out.lp_debug_info(s"unable to do eqFactoring transformation for maxLit")
-        }
-        Out.lp_debug_info(s"transformed max literal to ${transformMaxLit0._1.pretty}")
-        transformMaxLit0
-      } else {
-        assert(maxLit.polarity == polarityOfRule)
-        (maxLitEnc,maxLit_l0,maxLit_r0)
-      }
-    }
-
-    // apply all of the transfomration
-    if (allTransformSteps.nonEmpty){
-      allTransformSteps = allTransformSteps :+ lpRefine(lpFunctionApp(lastStepName,Seq()))
-      currentLits = Seq(otherLitBeforeEqFact._1,maxLitBeforeEqFact._1)
-      val transformStepName = "pre_eqFac_transform"
-      allSteps = allSteps :+ lpHave(transformStepName,lpOlUntypedBinaryConnectiveTerm_multi(lpOr,currentLits).prf,lpProofScript(allTransformSteps))
-      lastStepName = lpConstantTerm(transformStepName)
-    }
-
-
-    // apply equal factoring
-    val encEqFact: lpTerm = lpInferenceRuleEncoding.eqFactoring_script(polarityOfRule).instanciate(otherLitBeforeEqFact._2, otherLitBeforeEqFact._3, maxLitBeforeEqFact._2, maxLitBeforeEqFact._3, encType.lift2Poly)
-    currentLits = lpInferenceRuleEncoding.eqFactoring_script(polarityOfRule).result(otherLitBeforeEqFact._2, otherLitBeforeEqFact._3, maxLitBeforeEqFact._2, maxLitBeforeEqFact._3, encType.lift2Poly)
-    // now we can instanciate and apply equal factoring
-    val afterEqFacAp: lpMlType = lpOlUntypedBinaryConnectiveTerm_multi(lpOr, currentLits).prf
-    val nameEqFactoringStep = lpConstantTerm("EqFact")
-    val eqFactStep = lpProofScript(Seq(lpRefine(lpFunctionApp(encEqFact, Seq(lastStepName)))))
-    allSteps = allSteps :+ lpHave(nameEqFactoringStep.name, afterEqFacAp, eqFactStep)
-    Out.lp_debug_info(s"generated equal factoring step:\n${eqFactStep.pretty}")
-    lastStepName = nameEqFactoringStep
-
-    // if we need more transformations, carry them out
-    var allBackTransformSteps : Seq[lpProofScriptStep] = Seq.empty
-    Out.lp_debug_info(s"derived other lit = ${otherLitBeforeEqFact._1.pretty}, found other lit = ${childOtherLitEnc.pretty}")
-    if (otherLitBeforeEqFact._1 != childOtherLitEnc){
-      val (newSteps, newCanEncode) = transformLiteral(childOtherLitEnc,otherLitBeforeEqFact._1,0,currentLits.length, useFallback = true)
-      allBackTransformSteps = allBackTransformSteps ++ newSteps
-      currentLits = currentLits.updated(0,childOtherLitEnc)
-      if (!newCanEncode) {
-        canEncode = false
-        Out.lp_debug_info(s"unable to do back transformation for other lit")
-      }
-      Out.lp_debug_info(s"transformed other literal to ${childOtherLitEnc.pretty}")
-    }
-    if (currentLits(1) != childUc1Enc){
-      val (newSteps, newCanEncode) = transformLiteral(childUc1Enc, currentLits(1), 1, currentLits.length, useFallback = true)
-      allBackTransformSteps = allBackTransformSteps ++ newSteps
-      currentLits = currentLits.updated(1,childUc1Enc)
-      if (!newCanEncode) {
-        canEncode = false
-        Out.lp_debug_info(s"unable to do back transformation for UC1")
-      }
-      Out.lp_debug_info(s"transformed UC1 to ${childUc1Enc.pretty}")
-    }
-    if (currentLits(2) != childUc2Enc) {
-      val (newSteps, newCanEncode) = transformLiteral(childUc2Enc, currentLits(2), 2, currentLits.length, useFallback = true)
-      allBackTransformSteps = allBackTransformSteps ++ newSteps
-      currentLits = currentLits.updated(2,childUc2Enc)
-      if (!newCanEncode) {
-        canEncode = false
-        Out.lp_debug_info(s"unable to do back transformation for UC2")
-      }
-      Out.lp_debug_info(s"transformed UC2 to ${childUc2Enc.pretty}")
-    }
-
-    // apply all of the transfomration
-    if (allBackTransformSteps.nonEmpty) {
-      val transformStepName = "post_eqFac_transform"
-      allBackTransformSteps = allBackTransformSteps :+ lpRefine(lpFunctionApp(lastStepName,Seq()))
-      allSteps = allSteps :+ lpHave(transformStepName, lpOlUntypedBinaryConnectiveTerm_multi(lpOr, currentLits).prf, lpProofScript(allBackTransformSteps))
-      lastStepName = lpConstantTerm(transformStepName)
-    }
-
-    // now we can construct the whole proof
-    val typeOfWholeProof = lpMlFunctionType(Seq(lpOlUntypedBinaryConnectiveTerm_multi(lpOr, parentLits).prf, lpOlUntypedBinaryConnectiveTerm_multi(lpOr, currentLits).prf))
-    val assumeStep = lpAssume(Seq(nameAssumption))
-    allSteps = Seq(assumeStep) ++ allSteps
-    allSteps = allSteps :+ lpRefine(lpFunctionApp(lastStepName,Seq()))
-
-    val completeHaveStep = lpHave(nameStep.pretty,typeOfWholeProof,lpProofScript(allSteps))
-
-    (completeHaveStep, canEncode)
-
-  }
-
-  def encEqFact_proofScript(child: ClauseProxy, parent: ClauseProxy, additionalInfo: (Literal, Literal, Literal, Literal, Boolean, Boolean), parentNameLpEnc: lpTerm, sig: Signature): (lpProofScript, Option[String]) = {
-
-    val bVarMap = clauseVars2LP(child.cl.implicitlyBound, sig, Set.empty)._2
-
-    var allSteps: Seq[lpProofScriptStep] = Seq.empty
-
-    val (otherLit, maxLit, ur1, ur2, wasUnified, wasSimplified) = additionalInfo
-    if (wasUnified) {
-      //throw new Exception(s"The LP encoding of EqFact including type unification is not implemented yet")
-      (lpProofScript(Seq(lpProofScriptAdmit())), Some("The LP encoding of EqFact including type unification is not implemented yet"))
-    } else if (wasSimplified) {
-      //throw new Exception(s"The LP encoding of EqFact including simplification is not implemented yet")
-      (lpProofScript(Seq(lpProofScriptAdmit())), Some("The LP encoding of EqFact including simplification is not implemented yet"))
-    } else {
-
-      // The modular proof script can consist of the following steps:
-      // 1. Abstract over free variables
-      // 2. Identify the two literals to be unified and compose a function proving the rule application including all necessary transformations:
-      // 3. If the clause has more than two literals and the order of the literals does not match the one required by the derived function, i.e. if the literals to be unified are not at the last positions of the clause, proof the permuted clause using an instance of permute
-      // 4. Apply the rule to the two literals to be unified using the appropriate transform function
-      // 5. If the order of literals was changed, change it back with the correct instance of permute
-      // 6. Refine with the last proven step
-
-      // 1. Abstract over free variables
-      val (clauseQuantification, applySymbolsToParent) = clauseRuleQuantification(parent.cl, bVarMap, sig)
-      if (clauseQuantification.nonEmpty) allSteps = allSteps :+ lpAssume(clauseQuantification.map(var0 => var0.untyped))
-      var lastStep: lpTerm = lpFunctionApp(parentNameLpEnc, applySymbolsToParent)
-
-      // 2. Identify the two literals to be unified and compose a function proving the rule application including all necessary transformations:
-      val factStepName = lpOlConstantTerm("WholeEqFactStep")
-      if (parent.cl.lits.length == 2) {
-        val (encFactoring, canEncode) = encEqFactLiterals(otherLit, maxLit, ur1, ur2, parent.cl, child.cl, bVarMap, lastStep, factStepName, sig)
-        allSteps = allSteps :+ encFactoring
-        lastStep = factStepName
-        // 6. Refine with the last proven step
-        allSteps = allSteps :+ lpRefine(lpFunctionApp(lastStep, Seq(lpFunctionApp(parentNameLpEnc, applySymbolsToParent))))
-        val wholeProof = lpProofScript(allSteps)
-
-        if (canEncode) (wholeProof, None)
-        else (lpProofScript(Seq(lpProofScriptAdmit())), Some("The LP encoding of EqFact requires some unencoded transformation"))
-      } else {
-        (lpProofScript(Seq(lpProofScriptAdmit())), Some("The LP encoding of EqFact is not implemented for the application to clauses of length more than two yet"))
-        //throw new Exception(s"The LP encoding of EqFact is not implemented for the application to clauses of length more than two yet")
-        // todo: all the other steps of 2
-        // 3. If the clause has more than two literals and the order of the literals does not match the one required by the derived function, i.e. if the literals to be unified are not at the last positions of the clause, proof the permuted clause using an instance of permute
-        // todo
-        // 4. Apply the rule to the two literals to be unified using the appropriate transform function
-        // todo
-        // 5. If the order of literals was changed, change it back with the correct instance of permute
-        // todo
-      }
-    }
-  }
 
 
   ////////////////////////////////////////////////////////////////
   ////////// Extended Calculus
   ////////////////////////////////////////////////////////////////
 
-  def inferImplicitTransformationsSimp(parentLits: Seq[Literal], ChildLits: Seq[Literal], childLen: Int, bVarMap: Map[Int, String], ignoreIndices: Seq[Int], sig: Signature): (Seq[Literal], Seq[Int], Seq[lpProofScriptStep]) = {
+  def inferImplicitTransformationsSimp(parentLits: Seq[Literal], ChildLits: Seq[Literal], childLen: Int, bVarMap: Map[Int, String], ignoreIndices: Seq[Int], sig: Signature): Option[(Seq[Literal], Seq[Int], Seq[lpProofScriptStep])] = {
 
     // Applies simplification to the given literals and then applies the operations carried out by Leo-III that can potentialy lead to the literal
     // being flipped or transformed in any other way. Then forms a new sequence omitting any literals that reduce to F or have already been
@@ -1149,6 +469,7 @@ object ModularProofEncoding {
     var simpLits = Seq.empty[Literal]
     var doubleLiterals = Seq.empty[Int]
     var implicitRwTransf = Seq.empty[lpProofScriptStep]
+    var canTransform = true
 
     // Helper function that updates doubleLiterals and simpLits if the literal is not false.
     def addLiteral(lit: Literal): Unit = {
@@ -1182,14 +503,14 @@ object ModularProofEncoding {
         Out.lp_debug_info(s"needs Transformation for simplification: from ${encOrigLit.term.pretty} to ${encDesiredLit.term.pretty}")
         val impPattern: lpOlTerm => lpOlTerm = x => lpOlUntypedBinaryConnectiveTerm(lpImp, lpOlWildcard, x)
         val (transformSteps, canEncode) = transformLiteral(encDesiredLit.term, encOrigLit.term, simpLits.length, parentLits.length, Some(impPattern))
-        if (!canEncode) throw new Exception(s"LP-Encoding SIMP: could not transform ${encOrigLit.term.pretty} to ${encDesiredLit.term.pretty}")
-        implicitRwTransf = implicitRwTransf ++ transformSteps
+        if (canEncode) implicitRwTransf = implicitRwTransf ++ transformSteps
+        else canTransform = false
       }
     }
 
     // Process each literal from the parent.
     val litIndex = parentLits.zipWithIndex
-    litIndex.foreach {pair =>
+    litIndex.iterator.takeWhile(_ => canTransform).foreach {pair =>
       val (parentLit, litIdx) = pair
       if (ignoreIndices.contains(litIdx)){
         addIgnoredLiteral(parentLit)
@@ -1227,7 +548,7 @@ object ModularProofEncoding {
         }
       }
     }
-
+    if (!canTransform) return None
     assert(simpLits.length == childLen, s"LP-Encoding: Lengths of derived and given simplifications differ. Derived clause: ${simpLits.length} literals, given Clause: ${childLen} literals. Derived lits: ")
     // If no literals were added, default to false.
     if (simpLits.isEmpty) {
@@ -1236,16 +557,7 @@ object ModularProofEncoding {
     if (doubleLiterals.isEmpty)
       doubleLiterals = Seq(0)
 
-    (simpLits, doubleLiterals, implicitRwTransf)
-  }
-
-  def lpEncodingPrelim(child: Clause, parents: Seq[Clause], allVariables: Seq[(Int, Type)], sig: Signature):(lpClauseInst, Seq[ lpClauseInst], Map[Int, String], Seq[lpAssume])={
-    val encParents = parents.map(parent => lpClauseInst(parent, sig))
-    val encChild = lpClauseInst(child, sig)
-    val bVarMap = clauseVars2LP(allVariables, sig, Set.empty)._2
-    // Instanciate the initial step abstracting over the free variables of the child
-    val initialStep = if (encChild.metaVars.nonEmpty) Seq(lpAssume(encChild.metaVars)) else Seq()
-    (encChild, encParents, bVarMap, initialStep)
+    Some((simpLits, doubleLiterals, implicitRwTransf))
   }
 
   def lpImpHaveStepConstructor(stepName: String, quantifiedVars: Seq[lpTypedVar], termBefore: lpOlTerm, termAfter: lpOlTerm, proofScriptSteps: Seq[lpProofScriptStep]): lpHave = {
@@ -1262,20 +574,6 @@ object ModularProofEncoding {
     haveSimpAppStep
   }
 
-  def lpEqHaveStepConstructor(stepName: String, quantifiedVars: Seq[lpTypedVar], termLhs: lpOlTerm, termRhs: lpOlTerm, ty: lpOlType, proofScriptSteps: Seq[lpProofScriptStep]): lpHave = {
-    // Function constructing subproofs for one clause implying another using the have-tactic with potential...
-    // - Abstraction over variables
-
-    val eqToProve = lpOlTypedBinaryConnectiveTerm(lpEq, ty, termLhs, termRhs)
-    // Quantify over variables if necessary
-    val (maybeQuanrifiedImpToProve, fullProofScript) =
-      if (quantifiedVars.isEmpty) (eqToProve.prf, lpProofScript(proofScriptSteps))
-      else (lpMlDependType(quantifiedVars, eqToProve.prf), lpProofScript(Seq(lpAssume(quantifiedVars)) ++ proofScriptSteps))
-    // Complete substep using have-tactic
-    val haveSimpAppStep = lpHave(stepName, maybeQuanrifiedImpToProve, fullProofScript)
-    haveSimpAppStep
-  }
-
   def encSimpProofSubstep(disappearingVars: Seq[lpTypedVar], termBefore: lpOlTerm, termAfter: lpOlTerm, addSteps: Seq[lpProofScriptStep] = Seq(), useArithmeticTactic: Boolean = false)={
     // Step applying all of the RW-rules encoding the simplifications
     val simpAppStepName = "SimpApp"
@@ -1287,18 +585,35 @@ object ModularProofEncoding {
   }
 
   /** Carry out the construction of a proof script for applications of (SIMP)*/
-  def encSimpProofScript(pLits: Seq[Literal], cLits: Seq[Literal], encParent: lpClauseInst, encChild: lpClauseInst, childLen: Int, bVarMap: Map[Int, String], parentNameLpEnc: lpTerm, ignoreIndices: Seq[Int], sig:Signature):Seq[lpProofScriptStep]= {
+  def encSimpProofScript(parent: Clause, child: Clause, parentNameLpEnc: lpTerm, ignoreIndices: Seq[Int],
+                         sig: Signature): (Seq[lpProofScriptStep], Option[String]) = {
+    // Keep the declaration's names for child variables and assign the remaining names to parent-only variables.
+    val childTermScopes = child.implicitlyBound.map(_._1).toSet
+    val parentOnlyTerms = parent.implicitlyBound.filterNot { case (scope, _) => childTermScopes(scope) }
+    val bVarMap = clauseVars2LP(parentOnlyTerms ++ child.implicitlyBound, sig, Set.empty)._2
+    val encParent = clause2LP0(parent, bVarMap, sig, Set.empty)._1
+    val encChild = clause2LP0(child, bVarMap, sig, Set.empty)._1
 
+    def typeVarName(scope: Int): String = NewLpDatastructures.TypeEncoding.tyVar2LP(scope).value
 
-    // Identify any implicit transformations that may need to be encoded
-    val (simpLits, doubleLiterals, implicitRwTransf) = inferImplicitTransformationsSimp(pLits, cLits, childLen, bVarMap, ignoreIndices, sig)
+    val childTypeScopes = child.typeVars.reverse
+    val parentTypeScopes = parent.typeVars.reverse
+    val childTypeBinders = childTypeScopes.map(scope => lpConstantTerm(typeVarName(scope)))
+    val childTermBinders = var2Lp(child.implicitlyBound, bVarMap, sig).map(_.asMlVar)
+    val childBinders = childTypeBinders ++ childTermBinders
+    val assumeStep = if (childBinders.nonEmpty) Seq(lpAssume(childBinders)) else Seq.empty
+    val missingTypeDefinitions = parentTypeScopes.diff(childTypeScopes).map { scope =>
+      lpSetTac(typeVarName(scope), lpItype)
+    }
+
+    // Identify any implicit transformations that may need to be encoded.
+    val (simpLits, doubleLiterals, implicitRwTransf) =
+      inferImplicitTransformationsSimp(parent.lits, child.lits, child.lits.length, bVarMap, ignoreIndices, sig) match {
+        case Some(result) => result
+        case None => return (Seq.empty, Some("Simp: unsupported implicit literal transformation"))
+      }
     val encSimpLits = simpLits.map(simpLit => lpLiteral(simpLit, bVarMap, sig).term)
     Out.lp_debug_info(s"simplified literals: ${encSimpLits.map(_.pretty)}")
-
-    // Identify the variables remaining after simplification and assume them
-    val remainingVars = simpLits.flatMap(_.fv).distinct.sortBy(_._1).reverse
-    val encRemainingVars = var2Lp(remainingVars, bVarMap, sig).map(_.asMlVar)
-    val assumeStep : Seq[lpProofScriptStep] = if (encRemainingVars.nonEmpty) Seq(lpAssume(encRemainingVars)) else Seq()
 
     /////////////////////////////////////////////////////
     //// 2. Instantiate a subproof (SimpApp) using have to proof that the parent implies the child
@@ -1307,27 +622,30 @@ object ModularProofEncoding {
     // If we need to account for the deletion of double literals, we include the duplicates in the implication we construct
     //    and remove them in an additional step
     val clauseToProve = lpOlUntypedBinaryConnectiveTerm_multi(lpOr, doubleLiterals.map(indx => encSimpLits(indx)))
-    // Identify any variables that were implicitly quantified in the parent but not in the child
-    val disappearingVars = encParent.metaVars.diff(encRemainingVars)
-    Out.lp_debug_info(s"Vars in parent: ${encParent.metaVars.map(_.pretty)}, Vars after Simp: ${encRemainingVars.map(_.pretty)} => Disappearing implicitly quantified variables: ${disappearingVars.map(_.pretty)}")
-
-    val needsArithmeticTactic = simplificationNeedsArithmeticTactic(pLits, cLits)
-    val (haveSimpAppStep, simpAppStepName) = encSimpProofSubstep(disappearingVars, encParent.term, clauseToProve, implicitRwTransf, needsArithmeticTactic)
+    val disappearingTerms = var2Lp(parentOnlyTerms, bVarMap, sig).map(_.asMlVar)
+    val needsArithmeticTactic = simplificationNeedsArithmeticTactic(parent.lits, child.lits)
+    val (haveSimpAppStep, simpAppStepName) =
+      encSimpProofSubstep(disappearingTerms, encParent, clauseToProve, implicitRwTransf, needsArithmeticTactic)
 
 
 
     /////////////////////////////////////////////////////
     //// 3. Apply Implicit transformations: Deletion of double literals, eqSym and permutation
 
-    val witnessTermsToApply = disappearingVars.map(var0 => lpWitness.fromAnyType(var0.ty))
-    val allTermsToApplyToParent = encParent.metaVars.map(var0 => if (disappearingVars.contains(var0)) lpWitness.fromAnyType(var0.ty) else var0)
-    val appliedSimpAppStepName = lpFunctionApp.toDefName(simpAppStepName, witnessTermsToApply)
-    val simpStepName = lpFunctionApp(appliedSimpAppStepName, Seq(lpFunctionApp(parentNameLpEnc, allTermsToApplyToParent)))
+    val witnesses = parentOnlyTerms.map(_._1).zip(disappearingTerms.map(v => lpWitness.fromAnyType(v.ty)))
+    val witnessByScope = witnesses.toMap
+    val parentTypeArgs = parentTypeScopes.map(scope => lpConstantTerm(typeVarName(scope)))
+    val parentTermArgs = parent.implicitlyBound.map { case (scope, _) =>
+      witnessByScope.get(scope).fold[lpTerm](lpConstantTerm(bVarMap(scope)))(identity)
+    }
+    val appliedSimpAppStepName = lpFunctionApp.toDefName(simpAppStepName, witnesses.map(_._2))
+    val parentProof = lpFunctionApp(parentNameLpEnc, parentTypeArgs ++ parentTermArgs)
+    val simpStepName = lpFunctionApp(appliedSimpAppStepName, Seq(parentProof))
     val maybePermStepName: lpFunctionApp = if (doubleLiterals != doubleLiterals.indices) {
       // Application of delete literal is necessary
       // todo: exclude cases where the rewrite rule applied by LP would also handle it. (should only happen if the relevant literals are at the two most left ones right?)
-      Out.lp_debug_info(s"need to prove ${doubleLiterals.map(indx => encChild.lits(indx).pretty)}")
-      val instMetaDelTheorem = metaDeletion.instanciate(encChild.lits, doubleLiterals, simpStepName)
+      Out.lp_debug_info(s"need to prove ${doubleLiterals.map(indx => encChild.args(indx).pretty)}")
+      val instMetaDelTheorem = metaDeletion.instanciate(encChild.args, doubleLiterals, simpStepName)
       instMetaDelTheorem
     } else simpStepName
 
@@ -1336,9 +654,8 @@ object ModularProofEncoding {
     //// 4. Refine with the parent applied to SimpApp
 
     val refineStep = lpRefine(maybePermStepName)
-    val allSteps: Seq[lpProofScriptStep] = assumeStep ++ (Seq(haveSimpAppStep)) :+ refineStep
-
-    allSteps}
+    (assumeStep ++ missingTypeDefinitions ++ Seq(haveSimpAppStep, refineStep), None)
+  }
 
   def newSimpEncoding(child: Clause, parent: Clause, parentNameLpEnc: lpTerm, sig: Signature, simpUsedLambdaDistinctness: Boolean, ignoreIndices: Seq[Int] = Seq()):(Seq[lpProofScriptStep], Option[String])={
 
@@ -1367,16 +684,7 @@ object ModularProofEncoding {
 
     assert((ignoreIndices.isEmpty || ignoreIndices.max <= parent.lits.length),"Error in Lambdapi encoding: Indices to ignore in Simplification out of bounds")
 
-    val (encChild,encParent0,bVarMap,_) = lpEncodingPrelim(child,Seq(parent),parent.implicitlyBound,sig)
-    assert(encParent0.length == 1)
-    val encParent = encParent0.head
-    Out.lp_debug_info(s"Encoding simplification of ${encParent.term.pretty} to ${encChild.term.pretty}")
-
-    /////////////////////////////////////////////////////
-    //// 2 - 4
-    val allSteps0 = encSimpProofScript(parent.lits, child.lits, encParent, encChild, child.lits.length, bVarMap, parentNameLpEnc, ignoreIndices, sig)
-
-    (allSteps0, None)
+    encSimpProofScript(parent, child, parentNameLpEnc, ignoreIndices, sig)
   }
 
   def encLiftEq(cl: ClauseProxy, parents: Seq[ClauseProxy], addInfo: Seq[Seq[Int]], parentNameLpEnc: Seq[lpTerm], sig: Signature):(lpProofScript,Option[String]) = {
@@ -1386,13 +694,6 @@ object ModularProofEncoding {
     // ((x ≠ y) = T)^tt to (x = y)^ff
     // ((x ≠ y) = T)^ff to (x = y)^tt
 
-    // the complete proof script consists of 3 steps:
-    // 1. Assume free variables
-    // 2. For each of the literals in the original caluse:
-    //    a) in case of negative equality lift, a rewrite tactic has to be applied
-    //    b) for the new equality literlas, the order within the equality may have changed, if so: apply rewrite tactic
-    // 3. If the order of literals has changed, apply meta theorem and refine with instantiated meta-theorem
-    //    Else refine with the last step
 
     assert(parents.length == 1, "trying to encode lift equaltiy step with more than one parent")
 
@@ -1401,15 +702,13 @@ object ModularProofEncoding {
     if (addInfo.isEmpty) {
       Out.lp_debug_info(s"no additional inforamtion provided, can not encode") //todo: would be better to infer atuomtically anyays
       (lpProofScript(Seq.empty), Some("missing the additional information for the encoding"))
+    } else if (addInfo(1).nonEmpty) {
+      (lpProofScript(Seq.empty), Some("LiftEq: lifting inequality literals is not supported"))
     } else {
-
-
-      val litsPosLift = addInfo(0)
-      val litsNegLift = addInfo(1)
+      val edIndices = addInfo(0)
       val litsOld = addInfo(2)
-      val edIndices = litsPosLift ++ litsNegLift
-      val indices = (edIndices ++ litsOld).sorted
-      val permutation = litsPosLift ++ litsNegLift ++ litsOld
+      val permutation = edIndices ++ litsOld
+      val indices = permutation.sorted
 
       Out.lp_debug_info(s"edited literals at indices ${edIndices.mkString(", ")}, unchanged literals: ${litsOld.mkString(", ")}")
 
@@ -1417,11 +716,16 @@ object ModularProofEncoding {
       var liftedLits: Seq[lpOlTerm] = Seq.empty
       var canEncode: Option[String] = None
 
-      // 1. Abstract over free variables
-      val bVars = clauseVars2LP(parents.head.cl.implicitlyBound, sig, Set.empty)._2
-      val (clauseQuantification, applySymbolsToParent) = clauseRuleQuantification(parents.head.cl, bVars, sig)
-      if (clauseQuantification.nonEmpty) allSteps = allSteps :+ lpAssume(clauseQuantification.map(var0 => var0.untyped))
-      val lastStep: lpTerm = lpFunctionApp(parentNameLpEnc.head, applySymbolsToParent)
+      // 1. Introduce type binders before dependent term binders.
+      def typeArguments(clause: Clause): Seq[lpConstantTerm] =
+        clause.typeVars.reverse.map(scope => lpConstantTerm(NewLpDatastructures.TypeEncoding.tyVar2LP(scope).value))
+
+      val parentClause = parents.head.cl
+      val bVars = clauseVars2LP(parentClause.implicitlyBound, sig, Set.empty)._2
+      val (termBinders, parentTermArgs) = clauseRuleQuantification(parentClause, bVars, sig)
+      val childBinders = typeArguments(cl.cl) ++ termBinders.map(_.untyped)
+      if (childBinders.nonEmpty) allSteps = allSteps :+ lpAssume(childBinders)
+      val lastStep = lpFunctionApp(parentNameLpEnc.head, typeArguments(parentClause) ++ parentTermArgs)
 
       indices foreach { indx =>
         val lit = parents.head.cl.lits(indx)
@@ -1433,30 +737,8 @@ object ModularProofEncoding {
           val encLhs = term2LP(lhs, bVars, sig)._1
           val encType = type2LP(lhs.ty, sig)
           val litPol = lit.polarity
-          val rwPattern = generateClausePatternTerm(Seq(permutation.indexOf(indx)), indices.length, None, lpOlUntypedVar(lpOlConstantTerm("x")), litPol)
-          if (rwPattern.isDefined) Out.lp_debug_info(s"generated pattern for rewrite operation: ${rwPattern.get.pretty}")
-          var finalLit: lpOlTerm = lpOlNothing
-          if (litsPosLift.contains(indx)) {
-            if (!litPol) {
-              finalLit = lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs))
-            } else {
-              finalLit = lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs)
-            }
-          } else if (litsNegLift.contains(indx)) {
-            //    2 a) in case of negative equality lift, a rewrite tactic has to be applied
-            throw new Exception("encoding of inequality lift is unfinished")
-            /*
-          if (!litPol) {
-            print("\nlit is negative")
-            allSteps = allSteps :+ lpRewrite(rwPattern, lpInferenceRuleEncoding.liftEq().instanciate(encType, encLhs, encRhs))
-            usedRules = usedRules + liftEq()
-            print(f"\nadd rule:\n${liftEq().pretty}")
-            finalLit = lpOlTypedBinaryConnectiveTerm(lpInEq, encType, encLhs, encRhs)
-          } else {
-            finalLit = lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs)
-          }
-           */
-          }
+          val equality = lpOlTypedBinaryConnectiveTerm(lpEq, encType, encLhs, encRhs)
+          val finalLit: lpOlTerm = if (litPol) equality else lpOlUnaryConnectiveTerm(lpNot, equality)
           Out.lp_debug_info(s"constructed Literal ${finalLit.pretty}")
           val lit_cl = cl.cl.lits(permutation.indexOf(indx))
           val encCorrespondingLit = term2LP(asTerm(lit_cl),bVars,sig)._1
@@ -1506,464 +788,4 @@ object ModularProofEncoding {
       (finishedProof, canEncode)
     }
   }
-
-
-  def encRewrite(cl: ClauseProxy, parents: Seq[ClauseProxy], addInfoSimp: Seq[(Seq[Int], Int)], parentModoluRw: Option[Clause], parentNameLpEnc: Seq[lpConstantTerm], sig: Signature):(lpProofScript,Option[String]) = {
-
-    // The modular proof script can consist of the following steps:
-    // 1. Abstract over free variables
-    // For each of the rewrite clauses applied:
-    //    2. Use the have tactic to provide a proof-term for the equality used to rewrite the focused goal. The exact form depends on the kind of clause used as a rewrite rule by Leo-III:
-    //       a) case I) If the rewrite-clause is a non-equational single literal, proof the transformation to equational form using topPosProp_eq or botNegProp_eq
-    //       a) case II) If the rewrite-clause is an equational single literal, use eqSym_eq to prove the reverse rewrite rule
-    //       b) Refine with the rewrite-clause and - if a substitution was applied - instanciate it accordingly
-    //   For each of the literals that are transformed:
-    //       2.5 if the literal in the parent clause is equational, but the literal in the child clause is not, transform to equality
-    //       3. If the order within equality literals was changed, apply eqSym
-    //       4. Use the (transformed) rewrite-clause to rewrite the focused goal
-    // 5. If simplifications were applied, use the encoding of (Simp) to verify the transformations
-    // 6. Refine with the (instantiated) parent
-
-    // extract the parents and their names
-    assert(parents.length == parentNameLpEnc.length)
-    val (parent,rewriteEqCalsues) = (parents(0).cl,parents.tail.map(_.cl))
-    val (sourceBeforeParent, sourcesBeforeEq) = (parentNameLpEnc(0), parentNameLpEnc.tail)
-
-    // initialize
-    var allSteps: Seq[lpProofScriptStep] = Seq.empty
-    // temporariy: If versions of the rule are needed that are not encoded yet, return admit
-    var allTransformationsEncoded = true
-    val notEncodedReasons: mutable.LinkedHashSet[String] = mutable.LinkedHashSet.empty
-    def markNotEncoded(reason: String): Unit = {
-      allTransformationsEncoded = false
-      notEncodedReasons += reason
-    }
-    if (addInfoSimp.nonEmpty) {
-      Out.lp_debug_info("Simplification steps not yet encoded")
-      markNotEncoded("RW: Literal simplification or transformation not encoded")
-    }
-
-    // 1. Abstract over free variables
-    val (parentImpVars, _, _) = clause2LP_unquantified(parent, Set.empty, sig)
-    val impBoundParent = liftVarsToMeta(parentImpVars).map(var0 => var0.untyped)
-    if (impBoundParent.nonEmpty) allSteps = allSteps :+ lpAssume(impBoundParent)
-
-    // encode the relevant clauses
-    //val (_, clauseModulo, _) = clause2LP_unquantified(parentModoluRw.get, Set.empty, sig)
-    val (_, encParent, _) = clause2LP_unquantified(parent, Set.empty, sig)
-    val (_, encChild, _) = clause2LP_unquantified(cl.cl, Set.empty, sig)
-    Out.lp_debug_info(s"Encoding application or RW-rule on ${sourceBeforeParent.name} : ${encParent.pretty}")
-    Out.lp_debug_info(s"The derived child is ${encChild.pretty}")
-
-    var rewriteenLits = encParent.args
-    val clauseLen = rewriteenLits.length
-    var transformationsRwCounter = 0
-    var eqFlipCounter = 0
-    var rwRuleApplicationSteps: Seq[lpProofScriptStep] = Seq.empty
-    rewriteEqCalsues.zip(sourcesBeforeEq) foreach { case (rewriteEqClause, sourceBeforeEq0) =>
-      var sourceBeforeEq = sourceBeforeEq0
-      val bVarsRewriteEq = clauseVars2LP(rewriteEqClause.implicitlyBound, sig, Set.empty)._2
-      assert(rewriteEqClause.lits.length == 1)
-
-      // encode the equality clause used as a rewrite rule
-      val rewriteEq = rewriteEqClause.lits.head
-      val rwLhs = term2LP(rewriteEq.left, bVarsRewriteEq, sig)._1
-      var rwRhs = term2LP(rewriteEq.right, bVarsRewriteEq, sig)._1
-      val rwType = type2LP(rewriteEq.right.ty, sig)
-      val rwPol = rewriteEq.polarity
-
-      // check that none of the things not yet encoded occur
-      if (rewriteEqClause.implicitlyBound.nonEmpty || rewriteEqClause.typeVars.nonEmpty) {
-        markNotEncoded("RW: Non-ground rewrite rule requires instantiation")
-        Out.lp_debug_info(s"Rewriting with ${sourceBeforeEq.name} : ${if (!rwPol) lpNot.pretty} (${rwLhs.pretty} = ${rwRhs.pretty}) is non-ground and therefore not yet encoded")
-      } else {
-        Out.lp_debug_info(s"Rewriting with ${sourceBeforeEq.name} : ${if (!rwPol) lpNot.pretty} (${rwLhs.pretty} = ${rwRhs.pretty})")
-        // 2. Use the have tactic to provide a proof-term for the equality used to rewrite the focused goal
-
-        assert(rewriteEqClause.lits.length == 1, s"trying to encode RW rule application with RW clause of length ${rewriteEqClause.lits.length}")
-        if (!rewriteEq.equational) {
-          // 2 a) case I) If the rewrite-clause is a non-equational single literal, proof the transformation to equational form using topPosProp_eq or botNegProp_eq
-          val transformationStepName = s"TransformToEqLits_${transformationsRwCounter}"
-          transformationsRwCounter = transformationsRwCounter + 1
-          // Choose the fitting rule for the transformation todo: aso use the general skript here
-          val haveTransformStep = if (rwPol) {
-            val transformedRewriteEq = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype, lpOlTop, rwLhs)
-            val haveTransformStep0 = lpHave(transformationStepName, transformedRewriteEq.prf, lpProofScript(Seq(lpRewrite(None, lpSimp_topEq.name), lpRefine(lpFunctionApp(sourceBeforeEq, Seq())))))
-            haveTransformStep0
-          } else {
-            rwRhs = lpOlBot
-            val transformedRewriteEq = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype, lpOlBot, rwLhs)
-            val haveTransformStep0 = lpHave(transformationStepName, transformedRewriteEq.prf, lpProofScript(Seq(lpRewrite(None, lpSimp_botEq.name), lpRefine(lpFunctionApp(sourceBeforeEq, Seq())))))
-            haveTransformStep0
-          }
-          Out.lp_debug_info(s"Transforming rewrite rule to equality...")
-          //  2 b) Refine with the rewrite-clause and - if a substitution was applied - instanciate it accordingly todo: sbustitution
-          allSteps = allSteps :+ haveTransformStep
-          sourceBeforeEq = lpConstantTerm(transformationStepName)
-        } else if (rewriteEq.polarity) {
-          //2 a) case II) If the rewrite-clause is an equational single literal, use eqSym_eq to prove the reverse rewrite rule
-          val transformationStepName = s"flip_equality_$eqFlipCounter"
-          eqFlipCounter = eqFlipCounter + 1
-          val transformedRewriteEq = lpOlTypedBinaryConnectiveTerm(lpEq, lpOtype, rwRhs, rwLhs)
-          Out.lp_debug_info(s"transforming rewirte clause to ${transformedRewriteEq.pretty}")
-          val haveTransformStep0 = lpHave(transformationStepName, transformedRewriteEq.prf, lpProofScript(Seq(lpRewrite(None, lpFunctionApp(flipLiteral.name, Seq.empty, Seq(rwType))), lpRefine(lpFunctionApp(sourceBeforeEq, Seq())))))
-          val haveTransformStep = haveTransformStep0
-          //  2 b) Refine with the rewrite-clause and - if a substitution was applied - instanciate it accordingly todo: sbustitution
-          allSteps = allSteps :+ haveTransformStep
-          sourceBeforeEq = lpConstantTerm(transformationStepName)
-        } else throw new Exception("Error while attempting to encode rewrite step in LP: Rewrite rule is equational but not positive")
-
-        // go over all of the literals and - for each occurrence of the term that has to be rewritten, apply a rewrite rule and if necessary eqSmy
-        val bVarsParentEq = clauseVars2LP(parent.implicitlyBound, sig, Set.empty)._2
-        var litCount = 0
-        rewriteenLits.foreach {encLit =>
-          val (patternTerm, rewrittenLit, counter, rwUnderBinder) = findRWTerm0(Seq((rwLhs, rwRhs)).toMap, encLit)
-          if (rwUnderBinder) {
-            markNotEncoded("RW: Rewrite under binder required")
-            Out.lp_debug_info(s"Rewriting-Tactic can not be used on literal of the parent clause: ${encLit.pretty} since term is under binder")
-          } else if (counter != 0) {
-            rewriteenLits = rewriteenLits.updated(litCount,rewrittenLit)
-            Out.lp_debug_info(s"Trying to apply to literal of the parent clause: ${encLit.pretty}")
-            val rewritePattern = lpRewritePattern(generateClausePattern(Seq(litCount), clauseLen, true, patternTerm))
-
-            // 4. Use the (transformed) rewrite-clause to rewrite the focused goal
-            Out.lp_debug_info(s"rewrite pattern is ${rewritePattern.pretty} and the rewritten literal is ${rewrittenLit.pretty}")
-            rwRuleApplicationSteps = rwRuleApplicationSteps :+ lpRewrite(Some(rewritePattern), lpConstantTerm(sourceBeforeEq.pretty))
-          }
-          litCount = litCount + 1
-        }
-      }
-    }
-
-    var litCount = 0
-    if (allTransformationsEncoded){
-      rewriteenLits foreach { rewrittenLit =>
-        // 2.5 if the literal in the parent clause is equational, but the literal in the child clause is not, transform to equality
-        val encLitChild = encChild.args(litCount)
-        if (!(encLitChild == rewrittenLit)) {
-          Out.lp_debug_info(s"rewritten Literal: ${rewrittenLit.pretty} ,corresponding literal in child caluse: ${encLitChild.pretty}")
-          val (additionalSteps, canEncode) = transformLiteral(encLitChild, rewrittenLit, litCount, clauseLen) // todo: acutally, rewerite pattern should be ootional since we do not want it for clauses of length one
-          if (canEncode) Out.lp_debug_info(s"proposed Steps: \n${additionalSteps.map(_.pretty).mkString("\n")}")
-          else {
-            Out.lp_debug_info(s"unable to encode the transformation of ${encLitChild.pretty} to ${rewrittenLit.pretty}}")
-            markNotEncoded("RW: Literal simplification or transformation not encoded")
-          }
-          allSteps = allSteps :++ additionalSteps
-        }
-        litCount = litCount + 1
-      }
-    }
-
-
-    // 5. If simplifications were applied, use the encoding of (Simp) to verify the transformations todo
-    /*
-    if (addInfoSimp.nonEmpty) {
-      val (simplificationSteps, usedSymbolsNew) = simplificationInfoToSteps(parentModoluRw.get, addInfoSimp, sig)
-      rewriteSkript = rewriteSkript ++ simplificationSteps
-      usedSymbols = usedSymbols ++ usedSymbolsNew
-    }
-     */
-
-    allSteps = allSteps ++ rwRuleApplicationSteps
-
-    // 6. Refine with the (instantiated) parent
-    //allSteps = allSteps :+ lpRewrite(None, lpConstantTerm(sourceBeforeEq.pretty))
-    allSteps = allSteps :+ lpRefine(lpFunctionApp(lpFunctionApp(sourceBeforeParent, impBoundParent), Seq()))
-    val finishedProof = lpProofScript(allSteps)
-
-    if (allTransformationsEncoded) (finishedProof, None)
-    else (finishedProof, Some(notEncodedReasons.mkString("; ")))
-  }
-
-  ////////////////////////////////////////////////////////////////
-  ////////// Unification
-  ////////////////////////////////////////////////////////////////
-
-  def substituteVarTerm(t: lpOlTerm, subsMap: Map[String,lpOlTerm]): lpOlTerm = {
-    // todo: instead of matchin on names, actually give the subst map using variables
-    // given a substitution map and a term, substitute all occurrences of given variables in a term
-
-    def substituteTypedVarsTerm(var0: Either[lpOlTypedVar, lpOlTyVar], subsMap: Map[String, lpOlTerm]): Either[lpOlTypedVar, lpOlTyVar] = {
-      // apply substitution to a typed variable
-      var0 match {
-        case Left(termVar) =>
-          if (subsMap.contains(termVar.name.pretty)) {
-            subsMap(termVar.name.pretty) match {
-              case lpOlTypedVar(name1, ty1) => Left(lpOlTypedVar(name1, ty1))
-              //case lpOlTyVar(name1) => lpOlTyVar(name1)
-              case lpOlUntypedVar(lpOlConstantTerm(name1)) =>
-                termVar.ty match {
-                  case ty0: lpOlType => Left(lpOlTypedVar(lpOlConstantTerm(name1), ty0))
-                  case _ => throw new Exception(s"LP encoding: trying to substitute expected OL variable ${termVar.pretty}, but type is ${termVar.ty.pretty}")
-                }
-              case lpOlConstantTerm(name1) => //todo: this actually should not happen
-                termVar.ty match {
-                  case ty0: lpOlType => Left(lpOlTypedVar(lpOlConstantTerm(name1), ty0))
-                  case _ => throw new Exception(s"LP encoding: trying to substitute expected OL variable ${termVar.pretty}, but type is ${termVar.ty.pretty}")
-                }
-              case _ => throw new Exception(s"Error in lp Encoding: trying to substitute variable ${termVar.pretty} with ${subsMap(termVar.name.pretty)}")
-            }
-          } else var0
-        case Right(tyVar) =>
-          throw new Exception(s"Error in lp Encoding: trying to substitute variable ${tyVar.pretty} with ${subsMap(tyVar.name)}")
-          /*
-          todo: once the variables can be either term or type vars, we can use this:
-          if (subsMap.contains(tyVar.name)) {
-            subsMap(tyVar.name) match {
-              case lpOlTyVar(name1) => Right(lpOlTyVar(name1))
-              case _ => throw new Exception(s"Error in lp Encoding: trying to substitute variable ${tyVar.pretty} with ${subsMap(tyVar.name)}")
-            }
-          } else var0
-           */
-      }
-    }
-
-      t match {
-        case `lpOlTop` => lpOlTop
-        case `lpOlBot` => lpOlBot
-        case lpOlConstantTerm(name) =>
-          subsMap.getOrElse(name, lpOlConstantTerm(name))
-        case lpOlTypedVar(name, ty) =>
-          // when we encounter the typed var that was quantified in the body, we want to replace it!
-          subsMap.getOrElse(name.name, t)
-        //case lpOlTyVar(name) =>
-          // when we encounter the typed var that was quantified in the body, we want to replace it!
-          //subsMap.getOrElse(name, t)
-        case lpOlUntypedVar(lpConstantTerm(name)) =>
-          if (subsMap.contains(name)) {
-            subsMap(name) match {
-              case lpOlTypedVar(name1, _) => lpOlUntypedVar(name1)
-              //case lpOlTyVar(name1) => lpOlUntypedVar(lpConstantTerm(name1))
-              case lpOlUntypedVar(name1) => lpOlUntypedVar(lpOlConstantTerm(name1.pretty))
-              case lpOlConstantTerm(name1) => lpOlUntypedVar(lpOlConstantTerm(name1))
-              case _ => throw new Exception(s"Error in lp Encoding: trying to substitute variable ${t.pretty} with ${subsMap(name).pretty}")
-            }
-          } else t
-        case lpOlLambdaTerm(vars, body) => lpOlLambdaTerm(vars.map(var0 => substituteTypedVarsTerm(var0, subsMap)), substituteVarTerm(body, subsMap))
-        case lpOlFunctionApp(f, args, _) =>
-          var encArgs: Seq[Either[lpOlTerm, lpOlType]] = Seq.empty
-          args foreach { arg =>
-            arg match {
-              case Left(term) => encArgs = encArgs :+ Left(substituteVarTerm(term, subsMap))
-              // if the argument is e.g. a type we do not need to substitute anything
-              case Right(ty) => encArgs :+ arg
-              //case a : Left[lpOlTerm, lpOlType] => encArgs = encArgs :+ Left(substituteVarTerm(a, subsMap))
-              //case _ => encArgs :+ arg
-            }
-          }
-          lpOlFunctionApp(substituteVarTerm(f, subsMap), encArgs)
-        case lpOlBoundTerm(quantifier, variables, body) => lpOlBoundTerm(quantifier, variables.map(var0 => isTermVar(substituteTypedVarsTerm(Left(var0), subsMap))), substituteVarTerm(body, subsMap))
-        case lpOlUnaryConnectiveTerm(connective, body) => lpOlUnaryConnectiveTerm(connective, substituteVarTerm(body, subsMap))
-        case lpOlUntypedBinaryConnectiveTerm(connective, lhs, rhs) => lpOlUntypedBinaryConnectiveTerm(connective, substituteVarTerm(lhs, subsMap), substituteVarTerm(rhs, subsMap))
-        case lpOlTypedBinaryConnectiveTerm(connective, ty, lhs, rhs) => lpOlTypedBinaryConnectiveTerm(connective, ty, substituteVarTerm(lhs, subsMap), substituteVarTerm(rhs, subsMap))
-        case lpOlUntypedBinaryConnectiveTerm_multi(connective, args) =>
-          lpOlUntypedBinaryConnectiveTerm_multi(connective, args.map(arg => substituteVarTerm(arg, subsMap)))
-        case _ => throw new Exception(s"encountered unexptcted term $t when trying to do substitution")
-      }
-  }
-
-  def removeUnificationConstraint(uniC: Literal, parent: Clause, lastLit0: lpOlTerm, sig: Signature): (Seq[lpProofScriptStep])={
-    // prove that unification literal can be removed from a clause when they either have the form ¬⊤ or x≠x (modulo unification)
-
-    // identify the position of the unification literals in parent clause
-    val positionsInClause = findLitInClause(uniC,parent)
-    val position = if (positionsInClause.length != 1){
-      positionsInClause.last //todo: this is justified since the unification constraints get added at the end ... right?
-    } else positionsInClause.head
-
-    val patternVar = lpOlUntypedVar(lpOlConstantTerm("x"))
-
-    var rewriteSteps: Seq[lpProofScriptStep] = Seq.empty
-
-    // in both cases, the second step is the removal of ⊥ from the clause. This can be done using Simp7:
-    val rewritePattern_step2 = generateClausePatternTerm(Seq(position - 1), parent.lits.length - 1, None, patternVar)
-    val rewriteStep_step2 = lpRewrite(rewritePattern_step2, SimplificationEncoding.lpSimp_orBot.name,true)
-    rewriteSteps = rewriteSteps :+ rewriteStep_step2
-
-    // proof the first transformation depending on the form of the unification constraint
-    val rewritePattern_step1 = generateClausePatternTerm(Seq(position), parent.lits.length, None, patternVar)
-    if (uniC.equational){
-      if (!uniC.polarity){
-        // in this case, we need to first show that both sides are equal modulo simplification and then apply a Simp Rule that postulates that x≠x = ⊥
-        // the rewrite rule used here needs to explicitly instanciate the used type, therefore we first need to find that type out:
-        var ty = type2LP(uniC.left.ty, sig)
-        val lastLit = lastLit0 match {
-          case lpOlUnaryConnectiveTerm(`lpNot`,lpOlTypedBinaryConnectiveTerm(lpEq, ty0, lhs, _)) =>
-            ty = ty0
-            lhs
-          case _ =>
-            throw new Exception("attempting to instanciate Simp10 inappropriateley")
-        }
-        val rewriteStep_step1 = lpRewrite(rewritePattern_step1, lpFunctionApp(SimplificationEncoding.lpSimp_negEq_idem.name,Seq(ty, lastLit)),true)
-        rewriteSteps = rewriteSteps :+ rewriteStep_step1
-      } else throw new Exception(s"Equational positive unification constratint passed on to lambdapi post eqFact encoding?")
-    }else{
-      // in this case simply we need to prove that 1. ¬⊤ = ⊥
-      if (!uniC.polarity){
-        val rewriteStep_step1 = lpRewrite(rewritePattern_step1, SimplificationEncoding.lpSimp_negTop.name,true)
-        rewriteSteps = rewriteSteps :+ rewriteStep_step1
-      }else{
-        throw new Exception(s"Error: unification constraint passed to LP encoding is non equational and positive")
-      }
-    }
-
-    rewriteSteps
-  }
-
-  def encPreUni(cl: ClauseProxy, parent: ClauseProxy, addInfoUni: AddInfoUni, addInfoUniRule: (String, (Literal, Literal)), parentNameLpEnc: lpConstantTerm, sig: Signature): (lpProofScript, Option[String]) = {
-    // encode different versions of unification (after rule applications, ...)
-
-    val bVars = clauseVars2LP(parent.cl.implicitlyBound, sig, Set.empty)._2
-
-    val encModes = Seq("uniAfterFactoring")
-
-    val mode = addInfoUniRule._1
-
-    var canEncode = true
-
-    if (encModes.contains(mode)) {
-      Out.lp_debug_info(s"verification of $mode")
-      var allSteps: Seq[lpProofScriptStep] = Seq.empty
-
-      // Abstract over the free variables
-      val (unboundVarsChild0, encChild, _) = clause2LP_unquantified(cl.cl, Set.empty, sig)
-      val (unboundVarsParent, _, _) = clause2LP_unquantified(parent.cl, Set.empty, sig)
-      var encChildLiterals = encChild.args
-      val unboundVarsChild = liftVarsToMeta(unboundVarsChild0)
-      allSteps = if (unboundVarsChild.nonEmpty) allSteps :+ lpAssume(unboundVarsChild) else allSteps
-
-      val (_, encParent, _) = clause2LP_unquantified(parent.cl, Set.empty, sig)
-      val encParentLiterals = encParent.args
-
-      // Encode the actual unification and possibly the following simplification
-      val typeUnification = addInfoUni.subst.typeSubsts
-      val termUnification = addInfoUni.subst.termSubsts
-
-      if (termUnification.length != unboundVarsParent.length) {
-        //throw new Exception(s"trying to encode the unification that does not bind all free variables, this is implemented but untested, make sure this is done correctly") //todo
-        Out.lp_debug_info(s"unification that does not bind all free variables not yet encoded")
-        (lpProofScript(Seq.empty),Some("unification that does not bind all free variables not yet encoded"))
-      } else {
-        // Type unification
-        if (typeUnification.nonEmpty) {
-          throw new Exception(s"LP encoding of type unification not encoded yet")
-        }
-
-        else if (termUnification.nonEmpty) {
-          // Construct a map for the substitutions
-          val subsMap: mutable.HashMap[String, lpOlTerm] = mutable.HashMap.empty
-          val varmap = clauseImplicitsToTPTPQuantifierList_map(parent.cl.implicitlyBound)(sig)
-          termUnification foreach { termUni =>
-            val lpUnboundVar = varmap.apply(termUni.sourceIndex)
-            // Term unifications can either be bindings of variables by terms or by variables...
-            // Depending on that, the second element of the tuple is either a term or a String
-            termUni.rhs match {
-              case UniTermByBoundVar(targetIndex) =>
-                canEncode = false
-              case UniTermByTerm(term, _, varmap) =>
-                val encBindTerm = term2LP(term, varmap, sig)._1 //todo: dont i need the offset? was it an oversight not to use it in term2lp?
-                subsMap += (lpUnboundVar -> encBindTerm)
-            }
-          }
-
-          if (canEncode) {
-
-            // Proof the substitution by applying the terms to be substituted to the parent quanififying over the respective variables
-            val encLits = parent.cl.lits.map(lit => term2LP(asTerm(lit), bVars, sig)._1)
-            Out.lp_debug_info(s"substituting variables in terms: ${encLits.map(_.pretty)}")
-            Out.lp_debug_info(s"substitution: $subsMap")
-            val encSubstLits = encLits.map(encLit => substituteVarTerm(encLit, subsMap.toMap))
-            Out.lp_debug_info(s"substitution result: ${encSubstLits.map(_.pretty)}")
-            // The application that instanciates the quantified variables with the substituted Terms in lp
-            val applyToParent: Seq[lpTerm] = unboundVarsParent.map(var0 => subsMap.getOrElse(liftVarsToMeta(var0).name.pretty, liftVarsToMeta(var0)))
-            val substitution = lpProofScript(Seq(lpRefine(lpFunctionApp(parentNameLpEnc, applyToParent))))
-            val substitutionStepName = "Substitution"
-            val substitutionHaveStep = lpHave(substitutionStepName, lpOlUntypedBinaryConnectiveTerm_multi(lpOr, encSubstLits).prf, substitution)
-            allSteps = allSteps :+ substitutionHaveStep
-
-            // Depending on the mode of Unification, additional steps like the removal of unification constraints have to be proven
-            // we carry out the substitution todo would there be an advantage to passing on the substitution in its original form after all and doing the actual substitution here instead of doing it as lambda terms?
-            var allRemovalSteps: Seq[lpProofScriptStep] = Seq.empty
-            val finalLits = if (Seq("uniAfterFactoring").contains(mode)) { // uniAfterFactoring is eqFact
-              // in this case the unification constraints were fulfilled and removed, we thus need to prove that they can be removed
-              // Remove the first unification constraint
-              val uniC1 = addInfoUniRule._2._1
-              val encUniC1 = term2LP(asTerm(uniC1),bVars,sig)._1
-              val nameStep1Removal = "RemoveUC1"
-              val removeUniC1: Seq[lpProofScriptStep] = if (parent.cl.lits.last != uniC1) {
-                canEncode = false
-                Seq.empty
-              } //throw new Exception(s"encoding unification following eqFactoring and found unification constraint 1 in unexpected position, unic1 and last lit are....:\n${encUniC1.pretty}\n${parent.cl.lits.last}")
-              else {
-                val removeUniC1_0 = removeUnificationConstraint(uniC1, parent.cl, encSubstLits.last, sig)
-                val proofStepUc1 = lpHave(nameStep1Removal, lpOlUntypedBinaryConnectiveTerm_multi(lpOr, encSubstLits.init).prf, lpProofScript(removeUniC1_0 :+ lpRefine(lpFunctionApp(lpConstantTerm(substitutionStepName), Seq()))))
-                removeUniC1_0
-              }
-              // Remove the second unification constraint
-              val uniC2 = addInfoUniRule._2._2
-              val nameStep2Removal = "RemoveUC2"
-              val removeUniC2: Seq[lpProofScriptStep] = if (parent.cl.lits.init.last != uniC2) {
-                canEncode = false
-                Seq.empty
-              } //throw new Exception(s"encoding unification following eqFactoring and found unification constraint 2 in unexpected position")
-              else {
-                val clauseWighoutUC = lpOlUntypedBinaryConnectiveTerm_multi(lpOr, encSubstLits.init.init)
-                val removeUniC2_0 = removeUnificationConstraint(uniC2, Clause(parent.cl.lits.init), encSubstLits.init.last, sig)
-                val proofStepUc2 = lpHave(nameStep2Removal, clauseWighoutUC.prf, lpProofScript(removeUniC2_0 :+ lpRefine(lpFunctionApp(lpConstantTerm(nameStep1Removal), Seq()))))
-                removeUniC2_0
-              }
-              // only add the rewrite steps, this is less complicated but should have the same result
-              allRemovalSteps = allRemovalSteps ++ removeUniC2 ++ removeUniC1
-
-              // it is necessary to potentially flip literals
-
-
-              // Now the last step is refining with the last proven term after removal of the last unification constraint
-              val refineStep = lpRefine(lpFunctionApp(lpConstantTerm(substitutionStepName), Seq())) //lpRefine(lpFunctionApp(lpConstantTerm(nameStep2Removal),Seq()))
-
-              allRemovalSteps = allRemovalSteps :+ refineStep
-
-              encSubstLits.init.init
-            } else encSubstLits
-
-            // compare the literals to see if we need to change any sides
-            finalLits.foreach{ lit =>
-              // find associated literal in parent
-              val indexInChild = finalLits.indexOf(lit)
-              val associatedChildLit = encChildLiterals(indexInChild)
-              val reducedLit = betaReduceLpApplication(lit)
-              // if they are not equal, the sides must have switchen.
-              val flipRewriteStep = isFlippedVersion(reducedLit,associatedChildLit,indexInChild,finalLits.length)
-              if (flipRewriteStep.isDefined){
-                Out.lp_debug_info(s"need to flip sides of ${reducedLit.pretty}")
-                allSteps = allSteps :+ flipRewriteStep.get
-              }
-            }
-
-            allSteps = allSteps ++ allRemovalSteps
-
-
-            // permutation? todo: figure out why this can even happen
-            // sometimes all that happens is a permutation and nothing else
-            if (containsLpLits(encParentLiterals, encChildLiterals)) {
-              val permutationStep = permutationStepSkript(encParentLiterals, encChildLiterals, lpFunctionApp(parentNameLpEnc, unboundVarsChild))
-
-              Out.lp_debug_info(s"Permutation step: ${permutationStep.pretty}")
-              allSteps = allSteps :+ lpRefine(permutationStep)
-            }
-
-            // if necessary, we apply transformations to flip sides of literals etc.
-
-            val proofScript = lpProofScript(allSteps)
-            if (canEncode) (proofScript, None)
-            else (lpProofScript(Seq.empty), Option(s"permutation necessary for the encodng")) // (See problem lpProof_SYO885^1_033_003)
-          } else (lpProofScript(Seq.empty), Option(s"instanciation with variables not encoded yet"))
-        } else (lpProofScript(Seq.empty), Option(s"no term unifications to encode"))
-      }
-    }
-    else{
-      (lpProofScript(Seq.empty),  Option(s"the unification mode $mode is either not set or not encoded yet..."))
-    }
-  }
-
-  }
+}

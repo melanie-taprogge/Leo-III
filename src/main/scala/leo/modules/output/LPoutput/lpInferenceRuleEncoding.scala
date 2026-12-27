@@ -13,27 +13,6 @@ object lpInferenceRuleEncoding {
   ////////// Primary Inference Rules
   ////////////////////////////////////////////////////////////////
 
-  case class eqFactoring_script(polarity: Boolean) extends lpNameRef {
-
-    override def name: lpConstantTerm = {
-      val pol = if (polarity) "_p" else "_n"
-      lpConstantTerm(s"EqFact$pol")
-    }
-
-    def instanciate(x0: lpOlTerm, y0: lpOlTerm, z0: lpOlTerm, v0: lpOlTerm, T0: lpOlPolyType): lpFunctionApp = {
-      lpFunctionApp(name, Seq(x0, y0, z0, v0), Seq(T0))
-    }
-
-    def result(x0: lpOlTerm, y0: lpOlTerm, z0: lpOlTerm, v0: lpOlTerm, T0: lpOlPolyType): Seq[lpOlTerm] = {
-      if (polarity) { //todo: mane both these terms and the rhs of the rule depend on one defined version
-        Seq(lpOlTypedBinaryConnectiveTerm(lpEq, T0, x0, y0), lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, T0, x0, z0)), lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, T0, y0, v0)))
-      } else {
-        Seq(lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, T0, x0, y0)), lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, T0, x0, z0)), lpOlUnaryConnectiveTerm(lpNot, lpOlTypedBinaryConnectiveTerm(lpEq, T0, y0, v0)))
-      }
-    }
-  }
-
-
   ////////////////////////////////////////////////////////////////
   ////////// Extensionality
   ////////////////////////////////////////////////////////////////
@@ -79,11 +58,8 @@ object lpInferenceRuleEncoding {
   ////////////////////////////////////////////////////////////////
 
   case object polaritySwitchEqLit extends lpNameRef {
-    // in non eq case, we use simp 17, for equational case this is encoded
-    // todo: update to standard library
-    // a b : π ((a = b) = ((¬ a) = (¬ b)))
-
-    override def name: lpConstantTerm = lpConstantTerm(s"polaritySwitchEqLit")
+    // a b : π (((¬ a) = (¬ b)) = (a = b))
+    override def name: lpConstantTerm = lpConstantTerm("Stdlib.PropExt.polarity_switch")
 
     def instanciate(a: lpOlTerm, b: lpOlTerm): lpFunctionApp = {
       lpFunctionApp(name, Seq(a,b))

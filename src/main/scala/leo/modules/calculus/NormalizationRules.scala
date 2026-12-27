@@ -20,12 +20,6 @@ import scala.collection.mutable
 ////////// Normalization
 ////////////////////////////////////////////////////////////////
 
-final class RewriteState {
-  var rewriteUnderBinderHappened: Boolean = false
-  var beqondOuterQuantifiers: Boolean = false
-  var skolemTerms: Vector[QuantStep] = Vector.empty
-  var renamed: Boolean = false
-}
 object DefExpSimp extends CalculusRule {
   final val name = "defexp_and_simp_and_etaexpand"
   final val inferenceStatus = SZS_Theorem
@@ -35,11 +29,10 @@ object DefExpSimp extends CalculusRule {
     Simp.normalize(t.δ_expand_upTo(symb).betaNormalize.etaExpand)
   }
 
-  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Boolean, Term) = {
+  final def apply_andTrack(t: Term)(implicit sig: Signature): (Term, Term) = {
     val symb: Set[Signature.Key] = Set(sig("?").key, sig("&").key, sig("=>").key)
-    val expandedTerm = t.δ_expand_upTo(symb).betaNormalize.etaExpand
-    val (simplifiedTerm, simpInfo) = Simp.normalize_rwUnderBinder(expandedTerm)
-    (simplifiedTerm, simpInfo,expandedTerm)
+    val expanded = t.δ_expand_upTo(symb).betaNormalize.etaExpand
+    (Simp.normalize(expanded), expanded)
   }
 
   final def apply(cl: Clause)(implicit sig: Signature): Clause = {
@@ -48,7 +41,7 @@ object DefExpSimp extends CalculusRule {
     while (litsIt.hasNext) {
       val lit = litsIt.next()
       if (lit.equational) {
-        newLits = newLits :+ Simp(Literal.mkOrdered(apply(lit.left), apply(lit.right), lit.polarity)(sig)._1)
+        newLits = newLits :+ Simp(Literal.mkOrdered(apply(lit.left), apply(lit.right), lit.polarity)(using sig)._1)
       } else {
         newLits = newLits :+ Simp(Literal(apply(lit.left), lit.polarity))
       }
@@ -144,7 +137,7 @@ object  StepCNF extends CalculusRule {
       case Not(t) => true
       case s ||| t => true
       case s & t => true
-      case s Impl t => true
+      case s `Impl` t => true
       //      case s <=> t => true
       case Forall(ty :::> t) => true
       case Exists(ty :::> t) => true
@@ -164,8 +157,8 @@ object  StepCNF extends CalculusRule {
       case Impl(lt,rt) if l.polarity => Beta(Literal(lt,false), Literal(rt, true))
       case Impl(lt,rt) if !l.polarity => Alpha(Literal(lt,true), Literal(rt,false))
       case Forall(a@(ty :::> t)) if l.polarity => val newVar = vargen(ty); One(Literal(Term.mkTermApp(a, newVar).betaNormalize, true))
-      case Forall(a@(ty :::> t)) if !l.polarity => val sko = leo.modules.calculus.skTermDefined(a, vargen.existingVars, vargen.existingTyVars,true)(sig)._1; One(Literal(Term.mkTermApp(a, sko).betaNormalize, false))
-      case Exists(a@(ty :::> t)) if l.polarity => val sko = leo.modules.calculus.skTermDefined(a, vargen.existingVars, vargen.existingTyVars,false)(sig)._1; One(Literal(Term.mkTermApp(a, sko).betaNormalize, true))
+      case Forall(a@(ty :::> t)) if !l.polarity => val sko = leo.modules.calculus.skTermDefined(a, vargen.existingVars, vargen.existingTyVars,true)(using sig)._1; One(Literal(Term.mkTermApp(a, sko).betaNormalize, false))
+      case Exists(a@(ty :::> t)) if l.polarity => val sko = leo.modules.calculus.skTermDefined(a, vargen.existingVars, vargen.existingTyVars,false)(using sig)._1; One(Literal(Term.mkTermApp(a, sko).betaNormalize, true))
       case Exists(a@(ty :::> t)) if !l.polarity => val newVar = vargen(ty); One(Literal(Term.mkTermApp(a, newVar).betaNormalize, false))
       case _ => None(l)
     }
@@ -173,9 +166,9 @@ object  StepCNF extends CalculusRule {
 
 
   final def step(vargen : leo.modules.calculus.FreshVarGen, ls : Seq[Literal])(implicit sig: Signature) : Seq[Seq[Literal]] = {
-    val (norm, l+:rest) = ls.span(l => !canApply(l))
+    val (norm, l+:rest) = ls.span(l => !canApply(l)): @unchecked
     val c = norm ++ rest
-    apply(vargen, l)(sig) match {
+    apply(vargen, l)(using sig) match {
       case Alpha(a,b) =>  Seq(a +: c, b +: c)
       case Beta(a,b)  => Seq(a +: b +: c)
       case One(a)     => Seq(a +: c)
@@ -194,7 +187,7 @@ object  StepCNF extends CalculusRule {
     val (norm, rest) = ls.span(ls1 => !canApply(ls1))
     rest match {
       case Seq()  => ls
-      case (a +: c) => (c ++ step(vargen,a)(sig)) ++ norm
+      case (a +: c) => (c ++ step(vargen,a)(using sig)) ++ norm
     }
   }
 
@@ -202,7 +195,7 @@ object  StepCNF extends CalculusRule {
     var ls = Seq(c.lits)
     val vargen = freshVarGen(c)
     while(ls exists canApply){
-      ls = apply(vargen, ls)(sig)
+      ls = apply(vargen, ls)(using sig)
     }
     ls.map(ls1 => Clause(ls1))
   }
@@ -218,7 +211,9 @@ object CoreCNF {
 
   sealed trait CnfFragment
   final case class Ready(clauses: Seq[Seq[Literal]]) extends CnfFragment
-  final case class Append(left: CnfFragment, right: CnfFragment) extends CnfFragment
+  // Retain the immediate children before their recursive clausification.
+  final case class Append(left: CnfFragment, right: CnfFragment,
+                          before: Option[(Literal, Literal)] = None) extends CnfFragment
   final case class Product(left: CnfFragment, right: CnfFragment) extends CnfFragment
 
 
@@ -239,13 +234,10 @@ object CoreCNF {
   final case class MovedQuant(before: Literal,
                               after: Option[Literal],
                               body: CnfFragment,
-                              addInfo: Option[MoveQuantStep] = None) extends CnfFragment
+                              addInfo: Option[GeneralizationStep] = None) extends CnfFragment
 
   private[calculus] final def `++_delayed`(left: CnfFragment, right: CnfFragment): CnfFragment =
-    (left, right) match {
-      case (Ready(xs), Ready(ys)) => Ready(xs ++ ys)
-      case _ => Append(left, right)
-    }
+    Append(left, right)
 
   private[calculus] final def mulitply_delayed(left: CnfFragment, right: CnfFragment): CnfFragment =
     (left, right) match {
@@ -277,17 +269,24 @@ object CoreCNF {
           Renamed(l, apply0(fvs, tyFVs, vargen, renaming, replLit))
         } else {
           assert(defl1 != null && defl2 != null, "Non consistent definition returend in formula renaming.")
-          Renamed(l,`++_delayed`(apply0(fvs, tyFVs, vargen, renaming, replLit),mulitply_delayed(apply0(fvs, tyFVs, vargen, renaming, defl1), apply0(fvs, tyFVs, vargen, renaming, defl2))))
+          Renamed(l, Append(apply0(fvs, tyFVs, vargen, renaming, replLit),
+            mulitply_delayed(apply0(fvs, tyFVs, vargen, renaming, defl1),
+              apply0(fvs, tyFVs, vargen, renaming, defl2)),
+            Some((replLit, Literal(|||(Literal.asTerm(defl1), Literal.asTerm(defl2)), true)))))
         }
       case _ =>
+        def append(left: Literal, right: Literal): CnfFragment =
+          Append(apply0(fvs, tyFVs, vargen, renaming, left),
+            apply0(fvs, tyFVs, vargen, renaming, right), Some((left, right)))
+
         l.left match {
           case Not(t) => apply0(fvs, tyFVs, vargen, renaming, Literal(t, !l.polarity))
-          case &(lt, rt) if l.polarity => `++_delayed`(apply0(fvs, tyFVs, vargen, renaming, Literal(lt, true)), apply0(fvs, tyFVs, vargen, renaming, Literal(rt, true)))
+          case &(lt, rt) if l.polarity => append(Literal(lt, true), Literal(rt, true))
           case &(lt, rt) if !l.polarity => mulitply_delayed(apply0(fvs, tyFVs, vargen, renaming, Literal(lt, false)), apply0(fvs, tyFVs, vargen, renaming, Literal(rt, false)))
           case |||(lt, rt) if l.polarity => mulitply_delayed(apply0(fvs, tyFVs, vargen, renaming, Literal(lt, true)), apply0(fvs, tyFVs, vargen, renaming, Literal(rt, true)))
-          case |||(lt, rt) if !l.polarity => `++_delayed`(apply0(fvs, tyFVs, vargen, renaming, Literal(lt, false)), apply0(fvs, tyFVs, vargen, renaming, Literal(rt, false)))
+          case |||(lt, rt) if !l.polarity => append(Literal(lt, false), Literal(rt, false))
           case Impl(lt, rt) if l.polarity => mulitply_delayed(apply0(fvs, tyFVs, vargen, renaming, Literal(lt, false)), apply0(fvs, tyFVs, vargen, renaming, Literal(rt, true)))
-          case Impl(lt, rt) if !l.polarity => `++_delayed`(apply0(fvs, tyFVs, vargen, renaming, Literal(lt, true)), apply0(fvs, tyFVs, vargen, renaming, Literal(rt, false)))
+          case Impl(lt, rt) if !l.polarity => append(Literal(lt, true), Literal(rt, false))
           case Forall(a@(ty :::> t)) if l.polarity =>
             if (false /*ty == o*/ ) { // present but inactive in the former fullCNF implementation
               `++_delayed`(apply0(fvs, tyFVs, vargen, renaming, Literal(Term.mkTermApp(a, LitTrue).betaNormalize.etaExpand, true)), apply0(fvs, tyFVs, vargen, renaming, Literal(Term.mkTermApp(a, LitFalse).betaNormalize.etaExpand, true)))
@@ -321,7 +320,11 @@ object CoreCNF {
               val next = apply0(v +: fvs, tyFVs, vargen, renaming, litAfter)
               MovedQuant(l, Some(litAfter), next, Some(MoveQuantStep(v, QuantExists)))
             }
-          case TyForall(a@TypeLambda(t)) if l.polarity => val ty = vargen.next(); apply0(fvs, ty +: tyFVs, vargen, renaming, Literal(Term.mkTypeApp(a, Type.mkVarType(ty)).betaNormalize.etaExpand, true))
+          case TyForall(a@TypeLambda(t)) if l.polarity =>
+            val ty = vargen.next()
+            val litAfter = Literal(Term.mkTypeApp(a, Type.mkVarType(ty)).betaNormalize.etaExpand, true)
+            val next = apply0(fvs, ty +: tyFVs, vargen, renaming, litAfter)
+            MovedQuant(l, Some(litAfter), next, Some(MoveTypeQuantStep(ty)))
 
           case TyForall(a@TypeLambda(t)) if !l.polarity =>
             val sko = leo.modules.calculus.skType(tyFVs)
@@ -351,20 +354,27 @@ object CoreCNF {
     acc
   }
 
-  final case class CnfStep(after: Clause,
-                           skolem: Option[(SkolemData, ClausePosition)] = None,
-                           addInfo: AddInfoCnf = AddInfoCnf())
+  // References are 0 for the input and 1-based indices into the ordered step list.
+  sealed trait CnfStep {
+    def after: Clause
+    def parent: Int
+  }
+  final case class CnfSegment(after: Clause, parent: Int, addInfo: AddInfoCnf) extends CnfStep
+  final case class Projection(after: Clause, parent: Int, selection: AddInfoCnfConj) extends CnfStep
+  final case class Skolemization(after: Clause, parent: Int, data: SkolemData,
+                                position: ClausePosition, addInfo: AddInfoCnf) extends CnfStep
 
-  final case class CnfResolution(clauses: Seq[Clause], steps: Seq[CnfStep])
+  final case class CnfResolution(clauses: Seq[Clause], steps: Seq[CnfStep], clauseParents: Seq[Int])
 
-  private sealed trait QuantifierAction
-  private final case class Generalize(addInfo: MoveQuantStep) extends QuantifierAction
-  private final case class Skolemize(data: SkolemData, addInfo: Option[SkolemStep]) extends QuantifierAction
+  private sealed trait CnfAction
+  private final case class Generalize(addInfo: GeneralizationStep) extends CnfAction
+  private final case class Skolemize(data: SkolemData, addInfo: Option[SkolemStep]) extends CnfAction
+  private case object Rename extends CnfAction
 
-  private final case class NextQuantifier(afterFormula: Term,
-                                          remainingFragment: CnfFragment,
-                                          binderPath: Position,
-                                          action: QuantifierAction)
+  private final case class NextCnfEvent(afterFormula: Term,
+                                        remainingFragment: CnfFragment,
+                                        position: Position,
+                                        action: CnfAction)
 
   /** Combine source-ordered metadata consumed within one residual CNF segment. */
   private def mergeCnfInfo(left: AddInfoCnf, right: AddInfoCnf): AddInfoCnf =
@@ -372,65 +382,125 @@ object CoreCNF {
       addInfoQuants = left.addInfoQuants ++ right.addInfoQuants)
 
   final def cnfFragment2Clause(input: Clause, delayedCNF: CnfFragment): CnfResolution = {
-    var currentClause = input
     val steps = mutable.ArrayBuffer.empty[CnfStep]
-    var (beforeFormula, consumedFragment, cnfInfo, next) = extractNext(delayedCNF)
+    val clauses = Vector.newBuilder[Clause]
+    val clauseParents = Vector.newBuilder[Int]
 
-    while (next.nonEmpty) {
-      val event = next.get
-      val eventBefore = Clause(Literal(beforeFormula, true))
-      val eventAfter = Clause(Literal(event.afterFormula, true))
+    def emit(step: CnfStep): Int = {
+      steps += step
+      steps.size
+    }
 
-      event.action match {
-        case Generalize(quantInfo) =>
-          // Record the complete immediate states without adding a proof node.
-          // Subsequent extraction can perform further Boolean clausification.
-          val position = ClausePosition(eventBefore, 0, Literal.leftSide, event.binderPath)
-          val occurrence = GeneralizationOccurrence(position, eventAfter)
-          cnfInfo = cnfInfo.copy(addInfoQuants = cnfInfo.addInfoQuants :+
-            quantInfo.copy(occurrence = Some(occurrence)))
+    // Only descend through exposed conjunctions, never through a Product or binder.
+    def conjuncts(fragment: CnfFragment, before: Option[Literal] = None): Seq[(CnfFragment, Option[Literal])] = fragment match {
+      // Summarize adjacent conjunction-producing operations, stopping at
+      // disjunctions and quantifier/renaming markers.
+      case Append(left, right, Some((beforeLeft, beforeRight))) =>
+        conjuncts(left, Some(beforeLeft)) ++ conjuncts(right, Some(beforeRight))
+      case Append(left, right, None) if before.isEmpty => conjuncts(left) ++ conjuncts(right)
+      case Ready(cs) if before.isEmpty && cs.size > 1 => cs.map(c => (Ready(Seq(c)), None))
+      case _ => Vector((fragment, before))
+    }
 
-        case Skolemize(data, addInfo) =>
-          // Only Skolemizations and the existing residual CNF segments create
-          // proof boundaries. All preceding generalizations belong to this segment.
-          if (currentClause != eventBefore) {
-            steps += CnfStep(eventBefore, addInfo = cnfInfo)
-            currentClause = eventBefore
-          }
+    def reconstruct(initial: Clause, initialFragment: CnfFragment, initialParent: Int): Unit = {
+      var currentClause = initial
+      var parent = initialParent
+      var fragment = initialFragment
+      var cnfInfo = AddInfoCnf()
 
-          val position = ClausePosition(currentClause, 0, Literal.leftSide, event.binderPath)
-          val skolemInfo = addInfo.map(_.copy(position = Some(position)))
-          steps += CnfStep(eventAfter, Some((data, position)),
-            AddInfoCnf(addInfoQuants = skolemInfo.toVector))
-          currentClause = eventAfter
-          cnfInfo = AddInfoCnf()
+      /** If the currentClause differs from the given clause, emit a CNFStep and set the
+        * given clause as currentClause */
+      def finishSegment(after: Clause): Unit = {
+        if (currentClause != after) {
+          parent = emit(CnfSegment(after, parent, cnfInfo))
+          currentClause = after
+        }
+        cnfInfo = AddInfoCnf()
       }
 
-      val extracted = extractNext(event.remainingFragment)
-      beforeFormula = extracted._1
-      consumedFragment = extracted._2
-      cnfInfo = mergeCnfInfo(cnfInfo, extracted._3)
-      next = extracted._4
+      while (true) {
+        val parts = conjuncts(fragment)
+
+        // if we encounter top-level conjunctions, prepare for the emission of a projection-step
+        if (parts.size > 1) {
+          val children = parts.map {
+            case (_, Some(before)) => Clause(before)
+            case (Ready(Seq(lits)), None) => Clause(lits)
+            case (part, None) => Clause(Literal(pendingFormula(part), true))
+          }
+          // Canonicalize the conjunction before applying the existing indexed selection.
+          val conjunction = Clause(Literal(conjunctionOf(children.map(c =>
+            disjunctionOf(c.lits.map(Literal.asTerm(_))))), true))
+          finishSegment(conjunction)
+          val conjunctionParent = parent
+          parts.zip(children).zipWithIndex.foreach { case (((part, _), child), index) =>
+            // emit the projection step
+            val selected = emit(Projection(child, conjunctionParent, AddInfoCnfConj(index, parts.size)))
+            // continue processing each branch individually
+            reconstruct(child, part, selected)
+          }
+          return
+        }
+
+        val (beforeFormula, consumed, info, next) = extractNext(fragment)
+        cnfInfo = mergeCnfInfo(cnfInfo, info)
+        next match {
+          case Some(event) =>
+            event.action match {
+              case Rename =>
+                cnfInfo = cnfInfo.copy(renameHappend = true)
+              case Generalize(quantInfo) =>
+                val eventBefore = Clause(Literal(beforeFormula, true))
+                val eventAfter = Clause(Literal(event.afterFormula, true))
+                val position = ClausePosition(eventBefore, 0, Literal.leftSide, event.position)
+                val occurrence = GeneralizationOccurrence(position, eventAfter)
+                cnfInfo = cnfInfo.copy(addInfoQuants = cnfInfo.addInfoQuants :+
+                  quantInfo.withOccurrence(occurrence))
+              case Skolemize(data, addInfo) =>
+                val eventBefore = Clause(Literal(beforeFormula, true))
+                val eventAfter = Clause(Literal(event.afterFormula, true))
+                finishSegment(eventBefore)
+                val position = ClausePosition(currentClause, 0, Literal.leftSide, event.position)
+                val skolemInfo: Vector[QuantStep] = data match {
+                  case TypeSkolemData(skolem, tyFVs) =>
+                    Vector(TypeSkolemStep(skolem, tyFVs, position))
+                  case _: TermSkolemData =>
+                    addInfo.map(_.copy(position = Some(position))).toVector
+                }
+                parent = emit(Skolemization(eventAfter, parent, data, position,
+                  AddInfoCnf(addInfoQuants = skolemInfo)))
+                currentClause = eventAfter
+            }
+            fragment = event.remainingFragment
+
+          case None =>
+            val finalLiterals = flatten(consumed)
+            val finalClauses = finalLiterals.map(lits => Clause(lits))
+            if (!(finalClauses.size == 1 && finalClauses.head == currentClause))
+              finishSegment(Clause(Literal(formulaOf(finalLiterals), true)))
+            if (finalClauses.size > 1) {
+              // Distribution exposes its conjuncts only after the Boolean segment.
+              fragment = Ready(finalLiterals)
+            } else {
+              clauses ++= finalClauses
+              clauseParents ++= finalClauses.map(_ => parent)
+              return
+            }
+        }
+      }
     }
 
-    val finalLiterals = flatten(consumedFragment)
-    val finalClauses = finalLiterals.map(lits => Clause(lits))
-    if (steps.isEmpty && finalClauses.size == 1 && finalClauses.head == input) {
-      return CnfResolution(finalClauses, Vector.empty)
-    }
-
-    val finalConclusion = Clause(Literal(formulaOf(finalLiterals), true))
-    if (currentClause != finalConclusion) steps += CnfStep(finalConclusion, addInfo = cnfInfo)
-    CnfResolution(finalClauses, steps.toVector)
+    reconstruct(input, delayedCNF, 0)
+    CnfResolution(clauses.result(), steps.toVector, clauseParents.result())
   }
 
-  // Consume ordinary CNF markers up to the next quantifier event. Complete
-  // before/after contexts and binder paths are assembled on the return path.
-  private def extractNext(fragment: CnfFragment): (Term, CnfFragment, AddInfoCnf, Option[NextQuantifier]) = {
+  // Stop at the next renaming or quantifier event.
+  // Complete before/after contexts and event positions are assembled on the return path.
+  private def extractNext(fragment: CnfFragment): (Term, CnfFragment, AddInfoCnf, Option[NextCnfEvent]) = {
 
     def extractBinary(left: CnfFragment, right: CnfFragment,
                       connective: (Term, Term) => Term,
-                      rebuild: (CnfFragment, CnfFragment) => CnfFragment): (Term, CnfFragment, AddInfoCnf, Option[NextQuantifier]) = {
+                      rebuild: (CnfFragment, CnfFragment) => CnfFragment): (Term, CnfFragment, AddInfoCnf, Option[NextCnfEvent]) = {
       val (leftFormula, consumedLeft, leftInfo, leftEvent) = extractNext(left)
       leftEvent match {
         case Some(event) =>
@@ -438,14 +508,14 @@ object CoreCNF {
           (connective(leftFormula, rightFormula), rebuild(consumedLeft, right), leftInfo, Some(event.copy(
             afterFormula = connective(event.afterFormula, rightFormula),
             remainingFragment = rebuild(event.remainingFragment, right),
-            binderPath = event.binderPath.preprendArgPos(1)
+            position = event.position.preprendArgPos(1)
           )))
         case None =>
           val (rightFormula, consumedRight, rightInfo, rightEvent) = extractNext(right)
           (connective(leftFormula, rightFormula), rebuild(consumedLeft, consumedRight), mergeCnfInfo(leftInfo, rightInfo), rightEvent.map(event => event.copy(
             afterFormula = connective(leftFormula, event.afterFormula),
             remainingFragment = rebuild(consumedLeft, event.remainingFragment),
-            binderPath = event.binderPath.preprendArgPos(2)
+            position = event.position.preprendArgPos(2)
           )))
       }
     }
@@ -455,21 +525,23 @@ object CoreCNF {
       case Skolemized(before, after, data, body, lpData) =>
         val binderPath = if (before.polarity) Position.root else Position.root.argPos(1)
         (Literal.asTerm(before), fragment, AddInfoCnf(),
-          Some(NextQuantifier(Literal.asTerm(after), body, binderPath, Skolemize(data, lpData))))
-      case Renamed(_, after) =>
-        val (formula, consumed, info, next) = extractNext(after)
-        (formula, consumed, info.copy(renameHappend = true), next)
+          Some(NextCnfEvent(Literal.asTerm(after), body, binderPath, Skolemize(data, lpData))))
+      case Renamed(before, after) =>
+        (Literal.asTerm(before), fragment, AddInfoCnf(),
+          Some(NextCnfEvent(pendingFormula(after), after, Position.root, Rename)))
       case MovedQuant(before, Some(after), body, Some(quantInfo)) =>
         val binderPath = if (before.polarity) Position.root else Position.root.argPos(1)
         (Literal.asTerm(before), fragment, AddInfoCnf(),
-          Some(NextQuantifier(Literal.asTerm(after), body, binderPath, Generalize(quantInfo))))
+          Some(NextCnfEvent(Literal.asTerm(after), body, binderPath, Generalize(quantInfo))))
       case MovedQuant(_, _, body, quantInfo) =>
         // Without local reconstruction evidence retain the previous consuming
         // behavior, including any variable metadata that is available.
         val (formula, consumed, info, next) = extractNext(body)
         (formula, consumed, info.copy(addInfoQuants = quantInfo.toVector ++ info.addInfoQuants), next)
-      case Append(left, right) => extractBinary(left, right, &, Append.apply)
-      case Product(left, right) => extractBinary(left, right, |||, Product.apply)
+      case Append(left, right, _) =>
+        extractBinary(left, right, &, (l, r) => Append(l, r))
+      case Product(left, right) =>
+        extractBinary(left, right, |||, Product.apply)
     }
   }
 
@@ -477,7 +549,8 @@ object CoreCNF {
 
     fragment match {
       case Ready(clauses) => formulaOf(clauses)
-      case Append(left, right) => &(pendingFormula(left), pendingFormula(right))
+      case Append(_, _, Some((left, right))) => &(Literal.asTerm(left), Literal.asTerm(right))
+      case Append(left, right, None) => &(pendingFormula(left), pendingFormula(right))
       case Product(left, right) => |||(pendingFormula(left), pendingFormula(right))
       case Skolemized(before, _, _, _, _) => Literal.asTerm(before)
       case Renamed(before, _) => Literal.asTerm(before)
@@ -504,7 +577,7 @@ object CoreCNF {
   private def flatten(fragment: CnfFragment): Seq[Seq[Literal]] = {
     fragment match {
       case Ready(clauses) => clauses
-      case Append(left, right) => flatten(left) ++ flatten(right)
+      case Append(left, right, _) => flatten(left) ++ flatten(right)
       case Product(left, right) => multiply(flatten(left), flatten(right))
       case Skolemized(_, _, _, _, _) =>
         throw new IllegalStateException("Cannot flatten a CNF fragment with an unconsumed Skolemization marker.")
@@ -543,7 +616,7 @@ object FullCNF extends CalculusRule {
       case Not(_) => true
       case _ ||| _ => true
       case _ & _ => true
-      case _ Impl _ => true
+      case _ `Impl` _ => true
       case Forall(_ :::> _) => true
       case Exists(_ :::> _) => true
       case TyForall(TypeLambda(_)) => true
@@ -623,7 +696,7 @@ object LiftEq extends CalculusRule {
     }
 
   final def apply(posLiftLits: PosLiftLits, negLiftLits: NegLiftLits, otherLits: OtherLits)(implicit sig: Signature): Seq[Literal] = {
-    posLiftLits.map(l => apply(POS_LIFT, l.left, l.polarity)(sig)) ++ negLiftLits.map(l => apply(NEG_LIFT, l.left, l.polarity)(sig)) ++ otherLits
+    posLiftLits.map(l => apply(POS_LIFT, l.left, l.polarity)(using sig)) ++ negLiftLits.map(l => apply(NEG_LIFT, l.left, l.polarity)(using sig)) ++ otherLits
   }
 
   final def apply(lift: Lift, t: Term, polarity: Boolean)(implicit sig: Signature): Literal = {
@@ -637,11 +710,11 @@ object LiftEq extends CalculusRule {
     assert(l.isBetaNormal, s"${l.pretty(sig)} // ${l.toString}")
     assert(r.isBetaNormal, s"${r.pretty(sig)} // ${r.toString}")
     if (lift == POS_LIFT) {
-      Literal.mkOrdered(l,r,polarity)(sig)._1
+      Literal.mkOrdered(l,r,polarity)(using sig)._1
     } else {
       // lift == NEG_LIFT
-      Literal.mkOrdered(l,r,!polarity)(sig)
-    }._1
+      Literal.mkOrdered(l,r,!polarity)(using sig)._1
+    }
 
   }
 }
@@ -671,7 +744,7 @@ object ReplaceLeibnizEq extends CalculusRule {
             } else {
               if (gbTermMap contains headIndex) {
                 val curEntry = gbTermMap(headIndex)
-                if (arg.compareTo(curEntry)(sig) == CMP_LT) {
+                if (arg.compareTo(curEntry)(using sig) == CMP_LT) {
                   gbTermMap = gbTermMap + (headIndex -> arg)
                 }
               } else {
@@ -690,7 +763,7 @@ object ReplaceLeibnizEq extends CalculusRule {
   def apply(cl: Clause, bindings: Map[Int, Term])(implicit sig: Signature): (Clause, Subst) = {
     val gbMap = bindings.view.mapValues(t => Term.mkTermAbs(t.ty, ===(t.substitute(Subst.shift(1)), Term.mkBound(t.ty, 1)))).toMap
     val subst = Subst.fromMap(gbMap)
-    val newLits = cl.lits.map(_.substituteOrdered(subst)(sig)._1)
+    val newLits = cl.lits.map(_.substituteOrdered(subst)(using sig)._1)
     (Clause(newLits), subst)
   }
 }
@@ -735,7 +808,7 @@ object ReplaceAndrewsEq extends CalculusRule {
   def apply(cl: Clause, vars: Map[Int, Type])(implicit sig: Signature): (Clause, Subst) = {
     val gbMap = vars.view.mapValues {ty => Term.λ(ty,ty)(===(Term.mkBound(ty,2), Term.mkBound(ty,1)))}.toMap
     val subst = Subst.fromMap(gbMap)
-    val newLits = cl.lits.map(_.substituteOrdered(subst)(sig)._1)
+    val newLits = cl.lits.map(_.substituteOrdered(subst)(using sig)._1)
     (Clause(newLits), subst)
   }
 }
@@ -798,7 +871,7 @@ object RewriteSimp extends CalculusRule {
       val rightConfs = confs.getOrElse(Literal.rightSide, Set())
       val newRight = rightConfs.foldLeft(right) {case (curTerm, (pos, replaceBy)) => curTerm.replaceAt(pos, replaceBy)}
 
-      val newLit = Literal.mkOrdered(newLeft, newRight, lit.polarity)(sig)._1
+      val newLit = Literal.mkOrdered(newLeft, newRight, lit.polarity)(using sig)._1
       lits = lits.updated(litIndex, newLit)
     }
 
@@ -884,7 +957,7 @@ object ACSimp extends CalculusRule {
   }
 
   def apply(cl: Clause, acSymbols: Set[Signature.Key])(implicit sig: Signature): Clause = {
-    Clause(cl.lits.map(apply(_, acSymbols)(sig)))
+    Clause(cl.lits.map(apply(_, acSymbols)(using sig)))
   }
 }
 
@@ -979,35 +1052,6 @@ object Simp extends CalculusRule {
     }
   }
 
-  final private def eqSimp_rwUnderBinder(l: Literal)(implicit sig: Signature): (Literal, Boolean) = {
-    if (!l.equational) {
-      val (simpLit, rwUnderBinder) = normalize_rwUnderBinder(l.left)
-      (Literal(simpLit, l.polarity), rwUnderBinder)
-    } else {
-      val (normLeft,rwUnderBinderLeft) = normalize_rwUnderBinder(l.left)
-      val (normRight,rwUnderBinderRight) = normalize_rwUnderBinder(l.right)
-      val rwUnderBinder = rwUnderBinderLeft || rwUnderBinderRight
-      (normLeft, normRight) match {
-        case (a, b) if a == b => (Literal(LitTrue(), l.polarity),rwUnderBinder)
-        case _ => (Literal.mkLit(normLeft, normRight, l.polarity, l.oriented), rwUnderBinder)
-      }
-    }
-  }
-
-  final private def eqSimp_andTrack(l: Literal)(implicit sig: Signature): (Literal, Seq[(Seq[Int], Int)]) = {
-    if (!l.equational) {
-      val (norm, addInfo) = normalize_andTrack(l.left)
-      (Literal(norm, l.polarity), addInfo)
-    } else {
-      val (normLeft, addInfoLeft) = normalize_andTrack(l.left)
-      val (normRight, addInfoRight) = normalize_andTrack(l.right)
-      (normLeft, normRight) match {
-        case (a, b) if a == b => (Literal(LitTrue(), l.polarity),addInfoLeft ++ addInfoRight :+ (Seq.empty,31)) //todo: make sure this is right
-        case _ => (Literal.mkLit(normLeft, normRight, l.polarity, l.oriented),addInfoLeft ++ addInfoRight)
-      }
-    }
-  }
-
   private final val CANNOTAPPLY = 0
   private final val VARLEFT = 1
   private final val VARRIGHT = 2
@@ -1029,16 +1073,6 @@ object Simp extends CalculusRule {
 
   final def apply(lit: Literal)(implicit sig: Signature): Literal = PolaritySwitch(eqSimp(lit))
 
-  final def apply_infoUnderBinder(lit: Literal)(implicit sig: Signature): (Literal, Boolean) = {
-    val (simpTerm, rewrittenUnderBinder) = eqSimp_rwUnderBinder(lit)
-    (PolaritySwitch(simpTerm),rewrittenUnderBinder)
-  }
-
-  final def apply_andTrack(lit: Literal)(implicit sig: Signature): (Literal, Seq[(Seq[Int], Int)]) = {
-    val (simpTerm, addInfo) = eqSimp_andTrack(lit)
-    (PolaritySwitch(simpTerm), addInfo)
-  }
-
   /** Only directly use this method if you really know what you are doing.
     * It applies destructive equality resolution and thus needs to be applied to the clause as a whole.
     * Applying this method only to a subset of literals of a clause is in general unsound.
@@ -1049,7 +1083,7 @@ object Simp extends CalculusRule {
     val litIt = lits.iterator
     while (litIt.hasNext) {
       val lit0 = litIt.next().substituteOrdered(curSubst)._1
-      val lit = apply(lit0)(sig)
+      val lit = apply(lit0)(using sig)
 
       if (!Literal.isFalse(lit)) {
         if (!newLits.contains(lit)) {
@@ -1093,35 +1127,19 @@ object Simp extends CalculusRule {
     }
   }
 
-  final def apply(cl: Clause)(implicit sig: Signature): Clause = Clause(apply(cl.lits)(sig))
+  final def apply(cl: Clause)(implicit sig: Signature): Clause = Clause(apply(cl.lits)(using sig))
 
-  final def shallowSimp(lits: Seq[Literal])(implicit sig: Signature): Seq[Literal] = {
+  final def shallowSimp(lits: Seq[Literal])(implicit sig: Signature): Seq[Literal] =
+    shallowSimpWithInfo(lits)._1
+
+  /** Also report whether deleting a false literal used distinctness beneath lambdas. */
+  final def shallowSimpWithInfo(lits: Seq[Literal])(implicit sig: Signature): (Seq[Literal], Boolean) = {
     var newLits: Seq[Literal] = Vector.empty
     val litIt = lits.iterator
-    while (litIt.hasNext) {
-      val lit0 = litIt.next()
-      val lit = apply(lit0)(sig)
-      if (!Literal.isFalse(lit)) {
-        if (!newLits.contains(lit)) {
-          newLits = newLits :+ lit
-        }
-      }
-    }
-    newLits
-  }
-
-  /** Return simplified literals, rewriting-under-binders information, and whether
-    * deleting a false literal used distinctness beneath lambdas.
-    */
-  final def shallowSimp_rwUnderBinder(lits: Seq[Literal])(implicit sig: Signature): (Seq[Literal], Boolean, Boolean) = {
-    var newLits: Seq[Literal] = Vector.empty
-    val litIt = lits.iterator
-    var rewrittenUnderBinder = false
     var usedLambdaDistinctness = false
     while (litIt.hasNext) {
       val lit0 = litIt.next()
-      val (lit, rewrittenUnderBinder0) = apply_infoUnderBinder(lit0)(sig)
-      if (rewrittenUnderBinder0) rewrittenUnderBinder = true
+      val lit = apply(lit0)(using sig)
       val (isFalse, lambdaDistinctness) = Literal.isFalseWithInfo(lit)
       if (lambdaDistinctness) usedLambdaDistinctness = true
       if (!isFalse) {
@@ -1130,38 +1148,16 @@ object Simp extends CalculusRule {
         }
       }
     }
-    (newLits, rewrittenUnderBinder, usedLambdaDistinctness)
-  }
-
-  final def shallowSimp_andTrack(lits: Seq[Literal])(implicit sig: Signature): (Seq[Literal], Seq[(Seq[Int], Int)]) = {
-    var newLits: Seq[Literal] = Vector.empty
-    var addInfo:  Seq[(Seq[Int], Int)] = Seq.empty
-    val litIt = lits.iterator
-    while (litIt.hasNext) {
-      val lit0 = litIt.next()
-      val (lit, addInfoLit) = apply_andTrack(lit0)(sig)
-      if (!Literal.isFalse(lit)) {
-        if (!newLits.contains(lit)) {
-          newLits = newLits :+ lit
-          addInfo = addInfo ++ addInfoLit
-        }
-      }
-    }
-    (newLits, addInfo)
+    (newLits, usedLambdaDistinctness)
   }
 
   final def shallowSimp(cl: Clause)(implicit sig: Signature): Clause = {
-    Clause(shallowSimp(cl.lits)(sig))
+    Clause(shallowSimp(cl.lits)(using sig))
   }
 
-  final def shallowSimp_rwUnderBinder(cl: Clause)(implicit sig: Signature): (Clause, Boolean, Boolean) = {
-    val (simpLits, rewrittenUnderBinder, usedLambdaDistinctness) = shallowSimp_rwUnderBinder(cl.lits)(sig)
-    (Clause(simpLits),rewrittenUnderBinder,usedLambdaDistinctness)
-  }
-
-  final def shallowSimp_andTrack(cl: Clause)(implicit sig: Signature): (Clause, Seq[(Seq[Int], Int)]) = {
-    val (simpLits, addInfo) = shallowSimp_andTrack(cl.lits)(sig)
-    (Clause(simpLits), addInfo)
+  final def shallowSimpWithInfo(cl: Clause)(implicit sig: Signature): (Clause, Boolean) = {
+    val (simpLits, usedLambdaDistinctness) = shallowSimpWithInfo(cl.lits)
+    (Clause(simpLits), usedLambdaDistinctness)
   }
 
   final def detUniInferences(cl: Clause)(implicit sig: Signature): Seq[(Clause, AddInfoDetUni)] = {
@@ -1177,15 +1173,14 @@ object Simp extends CalculusRule {
     val substPosLits = posLits.map(lit => lit.copy(lit = lit.lit.substituteOrdered(normSubst)._1))
     val numPosLits = posLits.length
     // todo: so far we lack the info for the positive literals!
-    val res = processedNegLits.map{nLits =>
-      val addInfoFinal = if (true) {
-        // todo: replace condition with flag
-        val encSubst = ToTHF.apply_andTrack(normSubst, Subst.id, cl.implicitlyBound, cl.typeVars)(sig)._2
-        val shiftedImpTransf = if (numPosLits == 0) nLits.impTransf
-          else nLits.impTransf.copy(flippedLits = nLits.impTransf.flippedLits.map{_ + numPosLits}, normalizedEq = nLits.impTransf.normalizedEq.map{nLit => (nLit._1 + numPosLits,nLit._2)})
-      AddInfoUniWithSubst(normSubst,Subst.id,encSubst,shiftedImpTransf)
-    } else AddInfoUniWithSubst()
-      (Clause(substPosLits.map(_.lit) ++ nLits.lits.map(_.lit)), AddInfoDetUni(addInfoFinal,BranchState(substPosLits ++ nLits.lits,nLits.decomp)))}
+    val encSubst = ToTHF.apply_andTrack(normSubst, Subst.id, cl.implicitlyBound, cl.typeVars)(sig)._2
+    val res = processedNegLits.map { nLits =>
+      val shiftedImpTransf = if (numPosLits == 0) nLits.impTransf
+        else nLits.impTransf.copy(flippedLits = nLits.impTransf.flippedLits.map(_ + numPosLits),
+          normalizedEq = nLits.impTransf.normalizedEq.map { case (idx, norm) => (idx + numPosLits, norm) })
+      val addInfoFinal = AddInfoUniWithSubst(normSubst, Subst.id, encSubst, shiftedImpTransf)
+      (Clause(substPosLits.map(_.lit) ++ nLits.lits.map(_.lit)), AddInfoDetUni(addInfoFinal, BranchState(substPosLits ++ nLits.lits, nLits.decomp)))
+    }
     leo.modules.myAssert(res.map(_._1).forall(Clause.wellTyped),
       s"Not well typed: ${res.map(_._1).filterNot(Clause.wellTyped).map(_.pretty(sig)).mkString("\n")}"
     )
@@ -1219,7 +1214,7 @@ object Simp extends CalculusRule {
           leo.Out.finest(s"[UniLitSimp] Bind subst: ${subst.pretty}")
           val newPartialSubst = partialSubst.comp(subst)
           val (transformations, newTail) = literals.tail.foldLeft((LiteralTransformation(), Vector.empty[TaggedLit])) { case ((infos, acc), tl) =>
-            val (newLit, info) = tl.lit.substituteOrdered(subst)(sig)
+            val (newLit, info) = tl.lit.substituteOrdered(subst)(using sig)
             val tlId = tl.originId match {
               case Orig(idx) => idx
               case DecompOf(idx, _) => idx // fallback, should be unreachable
@@ -1240,7 +1235,7 @@ object Simp extends CalculusRule {
                 case Orig(idx) => idx
                 case DecompOf(idx, _) => idx // fallback, should be unreachable
               }
-              val litAndTransf = tl.lit.substituteOrdered(subst)(sig)
+              val litAndTransf = tl.lit.substituteOrdered(subst)(using sig)
               if (litAndTransf._2.flip) {
                 litTransfAcc = litTransfAcc.copy(flippedLits = litTransfAcc.flippedLits :+ tlId)
               }
@@ -1267,7 +1262,7 @@ object Simp extends CalculusRule {
                 }
                 val newLits = newEqs.zipWithIndex.map {case ((l,r), idx) =>
                   val newId =  DecompOf(hdId,idx) // fallback, should be unreachable
-                  val newLit = Literal.mkNegOrdered(l,r)(sig)
+                  val newLit = Literal.mkNegOrdered(l,r)(using sig)
                   (TaggedLit(newId,newLit._1),newLit._2)
                 }
 
@@ -1293,7 +1288,7 @@ object Simp extends CalculusRule {
   final def uniLitSimp(l: Seq[Literal])(implicit sig: Signature): (TypeSubst, Seq[Literal]) = {
     leo.modules.myAssert(l.forall(a => !a.polarity))
     val (subst, simpRes) = uniLitSimp0(Vector.empty, l.map(lit => (lit.left, lit.right)).toVector, Subst.id)(sig)
-    val simpResAsLits = simpRes.map(eq => Literal.mkNegOrdered(eq._1, eq._2)(sig)._1)
+    val simpResAsLits = simpRes.map(eq => Literal.mkNegOrdered(eq._1, eq._2)(using sig)._1)
     (subst, simpResAsLits)
   }
   /** Given a unification literal `l` where `l = [a,b]^f`
@@ -1303,12 +1298,12 @@ object Simp extends CalculusRule {
   final def uniLitSimp(l: Literal)(implicit sig: Signature): (TypeSubst, Seq[Literal]) = {
     assert(!l.polarity)
     val (subst, simpRes) = uniLitSimp0(Vector.empty, Vector((l.left, l.right)), Subst.id)(sig)
-    val simpResAsLits = simpRes.map(eq => Literal.mkNegOrdered(eq._1, eq._2)(sig)._1)
+    val simpResAsLits = simpRes.map(eq => Literal.mkNegOrdered(eq._1, eq._2)(using sig)._1)
     (subst, simpResAsLits)
   }
   final def uniLitSimp(left: Term, right: Term)(implicit sig: Signature): (TypeSubst, Seq[Literal]) = {
     val (subst, simpRes) = uniLitSimp0(Vector.empty, Vector((left, right)), Subst.id)(sig)
-    val simpResAsLits = simpRes.map(eq => Literal.mkNegOrdered(eq._1, eq._2)(sig)._1)
+    val simpResAsLits = simpRes.map(eq => Literal.mkNegOrdered(eq._1, eq._2)(using sig)._1)
     (subst, simpResAsLits)
   }
 
@@ -1369,43 +1364,21 @@ object Simp extends CalculusRule {
     else result
   }
 
-  final def normalize_rwUnderBinder(t: Term): (Term, Boolean) = {
-    // termSimp(t)
-    import leo.modules.procedures.{Simplification, GroundArithmeticEval}
-    val arith = GroundArithmeticEval.apply(t)
-    val (simp, rewrittenUnderBinder) = Simplification.apply_rwUnderBinder(arith)
-
-    val result = simp
-    if (t.sharing) (Term.insert(result), rewrittenUnderBinder)
-    else (result, rewrittenUnderBinder)
-  }
-
-  final def normalize_andTrack(t: Term): (Term, Seq[(Seq[Int], Int)]) = {
-    // termSimp(t)
-    import leo.modules.procedures.{Simplification, GroundArithmeticEval}
-    val arith = GroundArithmeticEval.apply(t)
-    val (simp, addInfo) = Simplification.track(arith)
-
-    val result = simp
-    if (t.sharing) (Term.insert(result), addInfo)
-    else (result, addInfo)
-  }
-
   /**
     * Exhaustively applies the simplification rules of `simp` to `t`.
     *
     * @param t The term to be simplified
     * @return A term `r` that is semantically equivalent to `t` (i.e. has the same interpretation as before).
     */
-  @inline private[this] final def termSimp(t: Term): Term = {
+  @inline private final def termSimp(t: Term): Term = {
     val result = termSimp0(t.betaNormalize).betaNormalize // TODO: We dont actually need betaNF here,
     // but some code requires result to be beta normal and the term doesnt know if
     // its betanormal unless it was created by .betaNormalize
     if (t.sharing) Term.insert(result)
     else result
   }
-  @tailrec private[this] final def gcd(a: BigInt, b: BigInt): BigInt = if (b == 0) a.abs else gcd(b, a % b)
-  private[this] final def normalizeReal(wholePart: BigInt, decimalPlaces: BigInt, exponent: BigInt): Term = {
+  @tailrec private final def gcd(a: BigInt, b: BigInt): BigInt = if (b == 0) a.abs else gcd(b, a % b)
+  private final def normalizeReal(wholePart: BigInt, decimalPlaces: BigInt, exponent: BigInt): Term = {
 //    val decimalPlacesWithoutTrailingZeroes = if (decimalPlaces != 0) decimalPlaces.toString.reverse.dropWhile(_ == '0').reverse.toInt else 0
 //    val decimalPlacesWithoutTrailingZeroesLength = decimalPlacesWithoutTrailingZeroes.toString.length
 //    val wholePartAsString = wholePart.toString
@@ -1416,7 +1389,8 @@ object Simp extends CalculusRule {
     mkReal(wholePart, decimalPlaces, exponent)
   }
 
-  private[this] final def termSimp0(t: Term): Term = {
+  private final def termSimp0(t: Term): Term = {
+    import leo.datastructures.Term.local._
     import leo.modules.HOLSignature.<=>
     import leo.datastructures.Term.{Symbol, ∙, Rational, Real}
     t match {
@@ -1590,7 +1564,7 @@ object Simp extends CalculusRule {
     }
   }
 
-  @inline private[this] final def simpList(args: Seq[Either[Term, Type]]): Seq[Either[Term , Type]] = {
+  @inline private final def simpList(args: Seq[Either[Term, Type]]): Seq[Either[Term , Type]] = {
     if (args.isEmpty) args
     else {
       var result: Seq[Either[Term, Type]] = Vector.empty

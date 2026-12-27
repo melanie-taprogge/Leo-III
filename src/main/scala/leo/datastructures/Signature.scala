@@ -272,10 +272,11 @@ object Signature {
     @inline final def hasKind: Boolean = kind.isDefined
     /** Returns true iff the constant has a definition term associated with it */
     @inline final def hasDefn: Boolean = defn.isDefined
+    /** Direct self-references are left opaque by Term.δ_expand_upTo. */
+    final def hasNonSelfReferentialDefn: Boolean = hasDefn && !_defn.symbols.contains(key)
     /** Returns true iff the symbol has lex status. */
     @inline final def hasLexStatus: Boolean = isPropSet(Signature.PropStatus, flag)
-    /** Returns true iff the symbol has mult status. */
-    @inline final def hasMultStatus: Boolean = !isPropSet(Signature.PropStatus, flag)
+    /** Returns true iff the symbol has mult status. */    @inline final def hasMultStatus: Boolean = !isPropSet(Signature.PropStatus, flag)
 
 
     /** Returns true iff the symbol is a primitive (interpreted) symbol provided by the system */

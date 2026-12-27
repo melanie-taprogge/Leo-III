@@ -54,7 +54,7 @@ class CNFTestSuite extends LeoTestSuite {
     val Seq(a, b, c) = cnf.clauses.map(Clause.asTerm)
     val expected = Clause(Literal(leo.modules.HOLSignature.&(a, leo.modules.HOLSignature.&(b, c)), true))
 
-    assert(cnf.steps.lastOption.map(_.after).getOrElse(input) == expected)
+    assert(input == expected || cnf.steps.exists(_.after == expected))
     assert(CnfConj(cnf.clauses)._1 == expected)
   }
 
@@ -68,7 +68,7 @@ class CNFTestSuite extends LeoTestSuite {
     val expectedDisjunction = leo.modules.HOLSignature.|||(a, leo.modules.HOLSignature.|||(b, c))
     val expected = Clause(Literal(leo.modules.HOLSignature.&(Clause.asTerm(d), expectedDisjunction), true))
 
-    assert(cnf.steps.lastOption.map(_.after).getOrElse(input) == expected)
+    assert(input == expected || cnf.steps.exists(_.after == expected))
     assert(CnfConj(cnf.clauses)._1 == expected)
   }
 

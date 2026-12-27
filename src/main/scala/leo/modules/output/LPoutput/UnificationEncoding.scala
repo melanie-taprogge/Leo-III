@@ -20,14 +20,15 @@ import leo.modules.output.LPoutput.NewLpDatastructures.Substitution.removeLeadin
 import leo.modules.output.LPoutput.NewLpDatastructures.TermEncoding.{args2LP, term2LP}
 import leo.modules.output.LPoutput.NewLpDatastructures.TypeEncoding.{polyType2LP, safeEncTy, safeEncTypes, type2LP}
 import leo.modules.output.LPoutput.NewLpDatastructures._
-import leo.modules.output.LPoutput.NewModularEncoding.AssumeStep.{encAssumeStep, extractVarNames}
+import leo.modules.output.LPoutput.NewModularEncoding.AssumeStep.{encAssumeStep, encClauseVariableIntroduction}
 import leo.modules.output.LPoutput.NewModularEncoding.InstMetaTheorems.{applyRemoveStep, constructRemoveStep}
 
 object Util {
 
   // Set up Context for encodings
 
-  final case class EncUniCtx(encChild: lpClauseInst, encParent: lpClauseInst, sharedVarMap: Map[Int, String], childVarMap: Map[Int, String], childVarNames: Seq[Name], parentNameLpEnc: LpTerm[Level.Obj], substClauseLen: Int)
+  final case class EncUniCtx(encChild: lpClauseInst, encParent: lpClauseInst, sharedVarMap: Map[Int, String], childVarMap: Map[Int, String], childVarNames: Seq[Name], parentNameLpEnc: LpTerm[Level.Obj], substClauseLen: Int,
+                             typeVars: TypeVariableContext)
 
   def initUniRuleCtxt(childCl: Clause, parentCl: Clause, parentNameLpEnc0: LpTerm[Level.Obj]): EncUniCtx = {
 
@@ -42,9 +43,9 @@ object Util {
 
     // filter out only the vars relevant to the child
     val childVarMap = sharedVarMap.view.filterKeys(vars(childCl).distinct).toMap
-    val childVarNames = extractVarNames(encChild)
+    val childVarNames = encChild.vars.collect { case Left(variable) => variable.name }
 
-    EncUniCtx(encChild, encParent, sharedVarMap, childVarMap, childVarNames, parentNameLpEnc, substClauseLen)
+    EncUniCtx(encChild, encParent, sharedVarMap, childVarMap, childVarNames, parentNameLpEnc, substClauseLen, TypeVariableContext.forClause(childCl))
   }
 
   // Encode the Substitution steps
@@ -56,23 +57,26 @@ object Util {
     * @param termSubst Additional information about the substitution tracked during proof search
     * @param litTransf Additional information about the implicit literal transformation entailed by substitution tracked during proof search
     * @param encSubstParent A sequence of literals encoding the parent that is to result from the substitution step
-    * @param childImpBound A mapping of the implicitly bound variable indices of the child to its types
-    * @param parentImpB A mapping of the implicitly bound variable indices of the parent to its types
+    * @param childCl Child clause, including its implicit type and term parameters
+    * @param parentCl Parent clause in the substitution's source variable context
+    * @param typeSubst Original type substitution; term RHSs already use its target context
     * @param idxMap If the indices given in the additional information refer to indices in the original child clause, we need a mapping to associate
     *               them with the correct indices in the clause at hand.
     * @return if no substitution is needed, return the previous step and an empty sequence, else, return the LP term encoding the substet and a
     *         sequence containing the LP have tactic encoding the substep
     */
-  def encodeSubstitutionSubstep(nameStep: Name, ctxt: EncUniCtx, termSubst: Seq[UniTermSubst], litTransf: LiteralTransformation, encSubstParent: Seq[lpLiteralInst], childImpBound: Seq[(Int, Type)], parentImpB: Seq[(Int, Type)], idxMap: Int => Int = identity): (LpTerm[Level.Obj], Seq[Have]) = {
+  def encodeSubstitutionSubstep(nameStep: Name, ctxt: EncUniCtx, termSubst: Seq[UniTermSubst], litTransf: LiteralTransformation, encSubstParent: Seq[lpLiteralInst], childCl: Clause, parentCl: Clause, idxMap: Int => Int = identity, typeSubst: Subst = Subst.id): (LpTerm[Level.Obj], Seq[Have]) = {
 
     // construct the application
-    Out.lp_debug_info(s"vars of parent: ${parentImpB.map(_._1)}")
-    Out.lp_debug_info(s"vars of child: ${childImpBound.map(_._1)}")
-    if (termSubst.nonEmpty) {
+    Out.lp_debug_info(s"vars of parent: ${parentCl.implicitlyBound.map(_._1)}")
+    Out.lp_debug_info(s"vars of child: ${childCl.implicitlyBound.map(_._1)}")
+    val instantiatedParent = SubstitutionEncoding.instantiateClauseProof(
+      parentCl, childCl, ctxt.sharedVarMap, ctxt.parentNameLpEnc,
+      termSubst = termSubst, typeSubst = typeSubst)
+    if (termSubst.nonEmpty || typeSubst != Subst.id) {
       // detect potential flipping or normalisazion of literals that may be necessary in this step
       val maybeFlipAndNormalize: Seq[Rewrite] = verifySubstitutionLiteralNormalisazion(litTransf, encSubstParent.map(_.polarity), ctxt.substClauseLen, idxMap)
       // construct the refine step carrying out the substitution
-      val instantiatedParent = SubstitutionEncoding.instantiateProofTerm(parentImpB, childImpBound, termSubst, ctxt.sharedVarMap, ctxt.parentNameLpEnc)
       val refineStep = Refine(Obj(instantiatedParent))
 
       // have substitution step
@@ -80,7 +84,7 @@ object Util {
 
       (Const[Level.Obj](SymRef.LP(QName.local(nameStep.value))), Seq(haveSubstStep))
 
-    } else (LpTerm.App(ctxt.parentNameLpEnc, ctxt.childVarNames.map(varName => Arg.Explicit(LpTerm.Var(varName, None)))), Seq.empty)
+    } else (instantiatedParent, Seq.empty)
   }
 
   /**
@@ -108,7 +112,7 @@ object Util {
     */
   def reconstructSubstParent(origTermSubst: Subst, origTypeSubst: Subst, litTransf: LiteralTransformation, ctxt: EncUniCtx, parentCl: Clause): Option[Seq[lpLiteralInst]]= {
     val substParent = parentCl.substitute(origTermSubst, origTypeSubst)
-    val encSubstParent = lits2Lp(substParent.lits, ctxt.childVarMap, replaceUnknownVars = true)
+    val encSubstParent = lits2Lp(substParent.lits, ctxt.childVarMap, replaceUnknownVars = true, typeVars = ctxt.typeVars)
     applyLiteralTransformations(encSubstParent, litTransf)
   }
 
@@ -135,7 +139,8 @@ object UnificationEncoding {
     *   - litTransf: bookkeeping for literal normalization (e.g. flipping equalities).
     *
     * Steps:
-    * 0) Assume all free variables of the child clause.
+    * 0) Introduce the child's type and term parameters; specialize disappearing
+    *    parent types at ι for the intermediate constraint proofs.
     *
     * 1) Substitution subproof (optional):
     * If unification produced a non-empty term substitution:
@@ -145,7 +150,8 @@ object UnificationEncoding {
     *        (e.g. equality orientation differs), insert rewrite steps using eqsym
     *        to justify the normalization.
     *        Otherwise:
-    *      - Use the encoded parent instantiated with the child’s variables directly.
+    *      - Instantiate the parent type and term parameters without a substitution,
+    *        supplying witnesses for parameters absent from the child.
     *
     * 2) Constraint-elimination subproof:
     * The unification constraints are trivially false after substitution.
@@ -178,42 +184,40 @@ object UnificationEncoding {
 
     // encoding of parents, generation of var maps etc.
     val ctxt = initUniRuleCtxt(child.cl, parent.cl, parentNameLpEnc0)
-    val EncUniCtx(encChild, encParent, sharedVarMap, childVarMap, childVarNames, parentNameLpEnc, substClauseLen) = ctxt
+    val EncUniCtx(encChild, encParent, sharedVarMap, childVarMap, childVarNames, parentNameLpEnc, substClauseLen, typeVars) = ctxt
     Out.lp_debug_info(s"proving ${Renderer.ty(encChild.asMl, ro, sig)}")
     Out.lp_debug_info(s"parent: ${Renderer.ty(encParent.asMl, ro, sig)}")
 
     // encoding of additional information regarding the unification rule application
-    val UniCtx(termSubst, typeSubst, deletedUniLits, litTransf) = initUniCtxt(child.furtherInfo.addInfoUni)
+    val info = child.furtherInfo.addInfoUni
+    val UniCtx(termSubst, _, deletedUniLits, litTransf) = initUniCtxt(info)
 
     // construct the parent post-substitution (but prior to the deletion of the literals) and a mapping of the child literal indices to the ones in this parent
-    val (encSubstParent, old2NewIdx) = reconstructSubstUniParent(deletedUniLits, encChild.lits, childVarMap)
+    val (encSubstParent, old2NewIdx) = reconstructSubstUniParent(deletedUniLits, encChild.lits, childVarMap, typeVars)
 
 
     ////////////////////////////
     // 0) Assume free variables
-    val (assumeStep) = encAssumeStep(childVarNames)
+    val assumeStep = encClauseVariableIntroduction(
+      encChild, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
 
-    // construct the actual proof
-    if (typeSubst.nonEmpty) {
-      NotEncodable("Type unification not encoded yet")
-    } else {
+    ////////////////////////////
+    // 1) Substitution subproof (optional)
+    val nameHaveSubstStep = Name("Subst")
+    val (maybeSubstStepName, maybeSubstStep) = encodeSubstitutionSubstep(
+      nameHaveSubstStep, ctxt, termSubst, litTransf, encSubstParent, child.cl, parent.cl,
+      old2NewIdx.withDefault(identity), typeSubst = info.origTypeSubst)
 
-      ////////////////////////////
-      // 1) Substitution subproof (optional)
-      val nameHaveSubstStep = Name("Subst")
-      val (maybeSubstStepName, maybeSubstStep) = encodeSubstitutionSubstep(nameHaveSubstStep,ctxt, termSubst, litTransf, encSubstParent, child.cl.implicitlyBound, parent.cl.implicitlyBound, old2NewIdx.withDefault(identity))
+    ////////////////////////////
+    // 2) Constraint-elimination subproof
+    val nameHaveRemoveStep = Name("RemoveUniConst")
+    val haveRemoveStep = constructRemoveStep(nameHaveRemoveStep, encSubstParent, encChild.lits, deletedUniLits.map(_.position))
 
-      ////////////////////////////
-      // 2) Constraint-elimination subproof
-      val nameHaveRemoveStep = Name("RemoveUniConst")
-      val haveRemoveStep = constructRemoveStep(nameHaveRemoveStep, encSubstParent, encChild.lits, deletedUniLits.map(_.position)) // , child.cl
+    ////////////////////////////
+    // 3) Composition in final refine step
+    val appliedHaveRemoveStep = applyRemoveStep(nameHaveRemoveStep, maybeSubstStepName)
 
-      ////////////////////////////
-      // 3) Composition in final refine step
-      val appliedHaveRemoveStep = applyRemoveStep(nameHaveRemoveStep, maybeSubstStepName)
-
-      Encoded(((assumeStep ++ maybeSubstStep) :+ haveRemoveStep) :+ Refine(Obj(appliedHaveRemoveStep)))
-    }
+    Encoded(((assumeStep ++ maybeSubstStep) :+ haveRemoveStep) :+ Refine(Obj(appliedHaveRemoveStep)))
   }
 
   final case class UniCtx(termSubst: Seq[UniTermSubst], typeSubst: Seq[UniTypeSubst], deletedUniLits: Seq[UniLitInfo], litTransf: LiteralTransformation)
@@ -251,7 +255,8 @@ object UnificationEncoding {
     * @return A Seq of literals representing the last proven step with the deleted literals inserted, and mapping linking the
     *         original index of the literals in encLastStep to those in the new Seq.
     */
-  def reconstructSubstUniParent(deletedUniLits: Seq[UniLitInfo], encUniClause: Seq[lpLiteralInst], childVarMap: Map[Int, String]): (Seq[lpLiteralInst], Map[Int, Int]) = {
+  def reconstructSubstUniParent(deletedUniLits: Seq[UniLitInfo], encUniClause: Seq[lpLiteralInst], childVarMap: Map[Int, String],
+                                typeVars: TypeVariableContext = TypeVariableContext.unrestricted): (Seq[lpLiteralInst], Map[Int, Int]) = {
     assert(deletedUniLits.nonEmpty, "Trying to verify unification but no unification literals to delete were given")
     Out.lp_debug_info(s"found ${deletedUniLits.length} unification literal(s):")
     val sortedInsertLits = deletedUniLits.sortBy(_.position)
@@ -259,7 +264,10 @@ object UnificationEncoding {
     // first, encode the new literals
     val newLits = sortedInsertLits.foldLeft(encUniClause) {
       case (acc, newUniLit) =>
-        val encNewLit = lit2Lp(newUniLit.literal, childVarMap, surpressReduction = true, replaceUnknownVars = true)
+        // These constraints are removed as whole literals, so no recorded subterm
+        // position depends on their original shape. Normalize their terms here
+        // so eta-equivalent sides can be recognized as a trivial inequality.
+        val encNewLit = lit2Lp(newUniLit.literal, childVarMap, surpressReduction = false, replaceUnknownVars = true, typeVars = typeVars)
         Out.lp_debug_info(s"- at position ${newUniLit.position}: ($encNewLit)")
         // we assume that the sequence of literals passed here do not contain the
         acc.patch(newUniLit.position, Seq(encNewLit), 0)
@@ -366,7 +374,7 @@ object DetUniSimpEncoding {
     *     to derive the child clause from the original parent clause.
     *
     * Limitations / Notes:
-    *   - Type unification is currently not encoded.
+    *   - Actual type substitutions remain guarded.
     *   - Unencoded procedures are treated as assumptions.
     *   - Decomposition operates on βη-normalized literals;
     *     normalization effects may introduce abstractions.
@@ -383,7 +391,7 @@ object DetUniSimpEncoding {
     ////////////////////////////
     // Encodings and prelim
     val ctxt = initUniRuleCtxt(child.cl, parent.cl, parentNameLpEnc0)
-    val EncUniCtx(encChild, encParent, sharedVarMap, childVarMap, childVarNames, parentNameLpEnc, substClauseLen) = ctxt
+    val EncUniCtx(encChild, encParent, sharedVarMap, childVarMap, childVarNames, parentNameLpEnc, substClauseLen, typeVars) = ctxt
     Out.lp_debug_info(s"parent: ${Renderer.ty(encParent.asMl, ro, sig)}")
     Out.lp_debug_info(s"proving ${Renderer.ty(encChild.asMl, ro, sig)}")
 
@@ -395,16 +403,18 @@ object DetUniSimpEncoding {
     // reconstruct the necessary additional info based on the tagged literals:
     val DetUniReconstruction(deleteIdx,permutation) = reconstruct(taggedLits,parent.cl.lits.length)
 
-    if (subst.encSubst.typeSubsts.nonEmpty) return NotEncodable(s"type substitution not encoded")
+    if (subst.origTypeSubst != Subst.id || subst.encSubst.typeSubsts.nonEmpty)
+      return NotEncodable("type substitution not encoded")
 
     ////////////////////////////
     // 0) Assume free variables
-    val (assumeStep) = encAssumeStep(childVarNames)
+    val assumeStep = encClauseVariableIntroduction(
+      encChild, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
 
-    // initial state
-    val appliedParent = LpTerm.App(parentNameLpEnc, childVarNames.map(varName => Arg.Explicit[Level.Obj](LpTerm.Var(varName, None))))
-    val parntLits = encParent.lits
-    val initState = DetUniStage(appliedParent,assumeStep.toVector,parntLits, (0 until (encParent.lits.length)).map(i => i -> i).toMap)
+    // The next stage supplies the parent's type and term arguments together.
+    // Keep its declaration reference here instead of applying child term names.
+    val initState = DetUniStage(parentNameLpEnc, assumeStep.toVector, encParent.lits,
+      (0 until encParent.lits.length).map(i => i -> i).toMap)
 
     Out.lp_debug_info(s"initial state")
     Out.lp_debug_info(s"proof so far: ${initState.scripts.map(scr => Renderer.proof(scr, ro, sig))}")
@@ -455,7 +465,7 @@ object DetUniSimpEncoding {
       case StageResult.Fail(reason) => return NotEncodable(reason)
     }
 
-    val decompStage: DetUniStage = verifyDecomp(decompInfo, etaExpandedStage, child.cl.lits, sig) match {
+    val decompStage: DetUniStage = verifyDecomp(decompInfo, etaExpandedStage, child.cl.lits, sig, typeVars) match {
       case StageResult.Ok(stage) => stage
       case StageResult.Fail(reason) => return NotEncodable(reason)
     }
@@ -480,28 +490,27 @@ object DetUniSimpEncoding {
     * @return
     */
   def reconstructSubstParentUniDetSubst(subst: AddInfoUniWithSubst, ctxt: EncUniCtx, parentCl: Clause): Option[Seq[lpLiteralInst]]= {
-    reconstructSubstParent(subst.origTermSubst, subst.origTypeSubst, subst.literalTransformations, ctxt, parentCl)
+    // Literal.substitute already normalizes Boolean equalities when rebuilding
+    // them. Replay only ordering flips here; the proof still uses all metadata.
+    val flipsOnly = subst.literalTransformations.copy(normalizedEq = Seq.empty)
+    reconstructSubstParent(subst.origTermSubst, subst.origTypeSubst, flipsOnly, ctxt, parentCl)
   }
 
   private def verifyDetUniSubstStep(previousStage: DetUniStage, subst: AddInfoUniWithSubst, ctxt: EncUniCtx, childCl: Clause, parentCl: Clause): StageResult = {
-    if (subst.encSubst.termSubsts.nonEmpty) {
-      Out.lp_debug_info(s"needs to apply substitution(s)")
-
-      // encoding of additional information regarding the unification rule application
-      val (termSubst, litTransf) = (subst.encSubst.termSubsts,subst.literalTransformations)
-
-      val normalSubstParent: Seq[lpLiteralInst] = reconstructSubstParentUniDetSubst(subst, ctxt, parentCl) match {
-        case Some(res) => res
-        case None => return StageResult.Fail(s"Trying to encode substitution substep, error when reconstructing substituted parent")
-      }
-
-      val nameHaveSubstStep = Name("Subst")
-      val (newStepName, substSubstep) = encodeSubstitutionSubstep(nameHaveSubstStep,ctxt,termSubst,litTransf,normalSubstParent,childCl.implicitlyBound,parentCl.implicitlyBound,previousStage.parent2currentIdx.withDefault(identity))
-
-      StageResult.Ok(DetUniStage(newStepName,previousStage.scripts ++ substSubstep,normalSubstParent,previousStage.parent2currentIdx))
-    } else {
-      StageResult.Ok(previousStage)
+    // Even without a recorded binding, deletion can make a parent parameter
+    // disappear. Reconstruct in the child's context and instantiate its proof
+    // through the shared helper so both use the same types and witnesses.
+    val normalSubstParent = reconstructSubstParentUniDetSubst(subst, ctxt, parentCl) match {
+      case Some(res) => res
+      case None => return StageResult.Fail("Trying to encode substitution substep, error when reconstructing substituted parent")
     }
+
+    val (newStepName, substSubstep) = encodeSubstitutionSubstep(
+      Name("Subst"), ctxt, subst.encSubst.termSubsts, subst.literalTransformations,
+      normalSubstParent, childCl, parentCl, previousStage.parent2currentIdx.withDefault(identity))
+
+    StageResult.Ok(previousStage.copy(curName = newStepName,
+      scripts = previousStage.scripts ++ substSubstep, clauseLits = normalSubstParent))
   }
 
   // Helpers for Permutation steps
@@ -510,9 +519,8 @@ object DetUniSimpEncoding {
     * encode the permutation steps
     */
   private def verifyDetUniPermuteStep(permutation: Vector[Int], previousStage: DetUniStage): StageResult = {
-    val currentIds = previousStage.parent2currentIdx.values.toVector
     val updatedPermutation = permutation.map(previousStage.parent2currentIdx(_))
-    val needsPermutation = updatedPermutation != currentIds
+    val needsPermutation = updatedPermutation != previousStage.clauseLits.indices
     if (needsPermutation) {
       Out.lp_debug_info(s"needs to apply permutation: $permutation")
       Out.lp_debug_info(s"all good")
@@ -524,8 +532,8 @@ object DetUniSimpEncoding {
       val refineStep = Refine(Obj(instPermTheorem))
       val haveStep = Have(haveStepName,Prf(nAry.disjunction(permutedClause.map(_.term))),Seq(Left(refineStep)))
 
-      // update the map todo: can probably make this a general (safe) method in package
-      val updatedMap = previousStage.parent2currentIdx.map{case (i, j) => (i, updatedPermutation(j))}
+      val inversePermutation = updatedPermutation.zipWithIndex.toMap
+      val updatedMap = previousStage.parent2currentIdx.map{case (i, j) => (i, inversePermutation(j))}
 
       StageResult.Ok(previousStage.copy(scripts = previousStage.scripts :+ haveStep, clauseLits = permutedClause, curName = Const(SymRef.LP(QName.local(haveStepName.value))),parent2currentIdx = updatedMap))
     } else {
@@ -645,13 +653,14 @@ object DetUniSimpEncoding {
     * Decomp_single), using transform theorem if necessary.
     *
     * Current limitations:
-    *   - Polymorphic types are not handled
-    *   - Eta expansions are not handled
+    *   - Type schemes and the safe type encoder's unsupported types remain guarded.
+    *   - Functional literals use the preceding eta-expansion stage.
     *
     * Preconditions / Encoding Invariants:
     *   - The decomposed literal must have the shape ¬(f(args…) = f(args…))
     */
-  private def verifyDecomp(decompInfo: Vector[DecompInfo], currentStage: DetUniStage, goalLits: Seq[Literal], sig: LpSig): StageResult = {
+  private def verifyDecomp(decompInfo: Vector[DecompInfo], currentStage: DetUniStage, goalLits: Seq[Literal], sig: LpSig,
+                           typeVars: TypeVariableContext): StageResult = {
 
     Out.lp_debug_info(s"Needs verification of decomposition")
 
@@ -687,8 +696,16 @@ object DetUniSimpEncoding {
         def buildApplicationTask(binders: Seq[LpTerm.Var[Level.Obj]], leftBody: LpTerm[Level.Obj], rightBody: LpTerm[Level.Obj]): Either[String, DecompTask] = {
           val (f0, args0) = flattenAppSpine(leftBody)
           val (f1, args1) = flattenAppSpine(rightBody)
-          if (args0.nonEmpty && args1.nonEmpty && f0 == f1) {
-            val (hdTy, relevantArgs0, relevantArgs1) = (mapping.hdTy, removeLeadingTypeArgs(args0), removeLeadingTypeArgs(args1))
+          val relevantArgs0 = removeLeadingTypeArgs(args0)
+          val relevantArgs1 = removeLeadingTypeArgs(args1)
+          // Decomp peels off term arguments. Type arguments belong to the shared
+          // function: decomposing f TA x and f TA y must use f TA as its head.
+          val typeArgs0 = args0.take(args0.length - relevantArgs0.length)
+          val typeArgs1 = args1.take(args1.length - relevantArgs1.length)
+          val head0 = if (typeArgs0.isEmpty) f0 else LpTerm.App(f0, typeArgs0)
+          val head1 = if (typeArgs1.isEmpty) f1 else LpTerm.App(f1, typeArgs1)
+          if (relevantArgs0.nonEmpty && relevantArgs1.nonEmpty && head0 == head1) {
+            val hdTy = mapping.hdTy
             // ensure that the number of arguemtns is appropriate
             val n = relevantArgs0.length
             if (n != relevantArgs1.length) Left("Error in encoding of DetUniSimp: decomp but different number of arguments")
@@ -706,7 +723,7 @@ object DetUniSimpEncoding {
                 if (residualTy.isFunType)
                   Left(s"DetUniSimp: needs Eta expansion")
                 else {
-                  safeEncTypes(hdTy.funParamTypesWithResultType) match {
+                  safeEncTypes(hdTy.funParamTypesWithResultType, typeVars) match {
                     case Left(NotEncodable(err)) => Left(err)
                     case Right(fullTypeSpine) =>
                       // Iterative construction of the necessary rule instances
@@ -729,7 +746,7 @@ object DetUniSimpEncoding {
                           Out.lp_debug_info(s"applying to: \n${rawReplacement.map(l => Renderer.termP(l.term,RenderOptions(),0,sig)).mkString("\n")}")
                           applyLiteralTransformations(rawReplacement, localLitTransf) match {
                             case Some(replacement) =>
-                              Right(DecompTask(mapping, idxInParent, litInParent, replacement, binders, f0, lhsArgs, rhsArgs, fullTypeSpine))
+                              Right(DecompTask(mapping, idxInParent, litInParent, replacement, binders, head0, lhsArgs, rhsArgs, fullTypeSpine))
                             case None =>
                               Left("Error in DetUniSimp Encoding: could not apply literal transformations after decomp")
                           }
@@ -1149,8 +1166,9 @@ object PreUniVerification {
     *
     * Proof structure in the Lambdapi encoding:
     *
-    * 0) Assume free variables
-    *    Introduce all free variables of the child clause.
+    * 0) Introduce child parameters
+    *    Introduce child type and term parameters, and specialize disappearing
+    *    parent types at ι for the intermediate substitution/removal proofs.
     *
     * 1) Reconstruct the substituted parent
     *    Rebuild the parent clause with the shared reconstruction helper by
@@ -1178,7 +1196,7 @@ object PreUniVerification {
     *   - The encoding is structural: unsupported PreUni modes should fail
     *     through the reconstruction and deletion-shape checks rather than
     *     through a mode-name whitelist.
-    *   - Type unification is not encoded.
+    *   - Recorded type substitutions specialize the parent proof before term arguments.
     *   - Residual flex-flex literals are not encoded here; if PreUni produces
     *     new flex-flex constraints, the reconstructed post-deletion parent may
     *     not have the same literal shape as the child.
@@ -1195,21 +1213,16 @@ object PreUniVerification {
     // Encodings and prelim
 
     val addInfoUni = child.furtherInfo.addInfoUni
-    val addInfoUniRule = child.furtherInfo.addInfoUniRule
-    val mode = addInfoUniRule._1
+    val mode = child.furtherInfo.preUniMode
     Out.lp_debug_info(s"Encoding instance of PreUni, mode: ${if (mode.nonEmpty) mode else "<unset>"}")
 
-    val UnificationEncoding.UniCtx(termSubst, typeSubst, deletedUniLits, litTransf) = UnificationEncoding.initUniCtxt(addInfoUni)
-
-    if (typeSubst.nonEmpty) {
-      return NotEncodable("LP encoding of type unification not encoded yet")
-    }
+    val UnificationEncoding.UniCtx(termSubst, _, deletedUniLits, litTransf) = UnificationEncoding.initUniCtxt(addInfoUni)
 //    if (termSubst.isEmpty) {
 //      return NotEncodable("no term unifications to encode")
 //    }
 
     val ctxt = initUniRuleCtxt(child.cl, parent.cl, parentNameLpEnc0)
-    val EncUniCtx(encChild, encParent, _, _, childVarNames, _, _) = ctxt
+    val EncUniCtx(encChild, encParent, _, _, _, _, _, _) = ctxt
     Out.lp_debug_info(s"parent: ${Renderer.ty(encParent.asMl, ro, sig)}")
     Out.lp_debug_info(s"proving ${Renderer.ty(encChild.asMl, ro, sig)}")
 
@@ -1247,15 +1260,19 @@ object PreUniVerification {
 
     ////////////////////////////
     // 0) Assume free variables
-    val assumeStep = encAssumeStep(childVarNames)
+    val assumeStep = encClauseVariableIntroduction(
+      encChild, useLetBasedIntroduction = useTypedIntroduction, sig = sig)
 
     ////////////////////////////
     // 1) Substitution subproof
     val nameHaveSubstStep = Name("Substitution")
     // Justify transformations on both surviving and deleted literals before using
     // the instantiated parent proof. Their positions are already parent positions.
+    // Use the same raw type substitution as the reconstruction above. The shared
+    // helper specializes source parameter types while retaining target-typed RHSs.
     val (substStepName, substStep) =
-      encodeSubstitutionSubstep(nameHaveSubstStep, ctxt, termSubst, allLitTransf, normalizedSubstParent, child.cl.implicitlyBound, parent.cl.implicitlyBound)
+      encodeSubstitutionSubstep(nameHaveSubstStep, ctxt, termSubst, allLitTransf,
+        normalizedSubstParent, child.cl, parent.cl, typeSubst = addInfoUni.origTypeSubst)
 
     ////////////////////////////
     // 2) Constraint-elimination subproof

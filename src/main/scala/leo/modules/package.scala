@@ -112,36 +112,63 @@ package object modules {
     val sb: StringBuilder = new StringBuilder()
     sig.allUserConstants.foreach { key =>
       val name = sig.apply(key).name
-      sb.append(ToTHF(key)(sig))
+      sb.append(ToTHF(key)(using sig))
       sb.append("\n")
     }
     sb.dropRight(1).toString()
   }
 
-  def saturatedUserSignature(symbolsInProof: Set[Signature.Key])(implicit sig: Signature): Set[Signature.Key] = {
-    // Recursively generate a list of all symbols that that occur in definitions
-    val relevantSymbols = sig.allUserConstants intersect (symbolsInProof union sig.typeSymbols)
+  /** Required user symbols as a set. Cycles are logged but tolerated. */
+  def saturatedUserSignature(symbolsInProof: Set[Signature.Key])(implicit sig: Signature): Set[Signature.Key] =
+    collectUserSignature(symbolsInProof, rejectCycles = false).toSet
+
+  /** Required user symbols, with every dependency before its users and stable name ordering
+    * between independent symbols. Skip directly self-referential bodies as in δ_expand_upTo.
+    * Other cycles are logged and rejected.
+    */
+  def orderedUserSignature(symbolsInProof: Set[Signature.Key],
+                           extraDependencies: Map[Signature.Key, Set[Signature.Key]] = Map.empty)
+                          (implicit sig: Signature): Vector[Signature.Key] =
+    collectUserSignature(symbolsInProof, rejectCycles = true, extraDependencies)
+
+  private def collectUserSignature(symbolsInProof: Set[Signature.Key], rejectCycles: Boolean,
+                                   extraDependencies: Map[Signature.Key, Set[Signature.Key]] = Map.empty)
+                                  (implicit sig: Signature): Vector[Signature.Key] = {
+    val userSymbols = sig.allUserConstants
     var visited = Set.empty[Signature.Key]
+    var active = Set.empty[Signature.Key]
+    val ordered = Vector.newBuilder[Signature.Key]
+
+    def visitAll(symbols: Set[Signature.Key]): Unit =
+      symbols.iterator.filter(userSymbols.contains).toVector.sortBy(key => sig(key).name).foreach(saturate)
 
     def saturate(sym: Signature.Key): Unit = {
-      if (!visited.contains(sym)) {
+      if (active.contains(sym)) {
+        val message = s"Cyclic definition dependency at symbol '${sig(sym).name}'"
+        Out.warn(message)
+        if (rejectCycles) throw new IllegalArgumentException(message)
+      } else if (userSymbols.contains(sym) && !visited.contains(sym)) {
         visited += sym
+        active += sym
         val info = sig(sym)
-        if (info.hasDefn) {
-          val defnSymbols = info._defn.symbols.toSet intersect sig.allUserConstants
-          defnSymbols.foreach(saturate)
+        if (info.hasType) visitAll(info._ty.symbols)
+        val includeDefinition = if (rejectCycles) info.hasNonSelfReferentialDefn else info.hasDefn
+        if (includeDefinition) {
+          visitAll(info._defn.symbols.distinct)
+          visitAll(info._defn.typeSymbols)
         }
+        visitAll(extraDependencies.getOrElse(sym, Set.empty))
+        active -= sym
+        ordered += sym
       }
     }
 
-    // Recursively saturate all initially relevant symbols
-    relevantSymbols.foreach(saturate)
-    relevantSymbols ++ visited
+    visitAll(symbolsInProof)
+    ordered.result()
   }
 
   def userSignatureToTPTP(symbolsInProof: Set[Signature.Key], definitionsInProof: Set[Signature.Key] = Set.empty)(implicit sig: Signature): String = {
     val sb: StringBuilder = new StringBuilder()
-    /* start with user symbols that occur in the proof, plus type symbols */
     val relevantSymbols: Set[Signature.Key] = saturatedUserSignature(symbolsInProof)
 
     val (userTypes, otherSymbols) = relevantSymbols.partition(key => sig(key).hasKind)
@@ -233,7 +260,7 @@ package object modules {
 
   private def mkTPTP(cl : ClauseProxy, uniqueBinderNames: Boolean)(sig: Signature) : String = {
     try{
-      ToTHF.withAnnotation(cl, uniqueBinderNames)(sig)
+      ToTHF.withAnnotation(cl, uniqueBinderNames)(using sig)
     } catch {
       case e : Throwable => leo.Out.warn(s"Could not translate: ${cl.pretty}.\n Error: ${e.toString}"); cl.pretty
     }
@@ -243,9 +270,36 @@ package object modules {
     p.flatMap(cl => cl.cl.lits.flatMap(l => l.left.symbols.distinct ++ l.right.symbols.distinct)).toSet
   }
 
+  final def typeSymbolsInProof(proof: Proof): Set[Signature.Key] = {
+    proof.iterator.flatMap { step =>
+      val binders = step.cl.implicitlyBound.iterator.flatMap { case (_, ty) => ty.symbols }
+      val literals = step.cl.lits.iterator.flatMap(lit => lit.left.typeSymbols ++ lit.right.typeSymbols)
+      binders ++ literals
+    }.toSet
+  }
+
+  final def symbolsInProofAnnotations(proof: Proof): Set[Signature.Key] = {
+    def outputs(annotation: ClauseAnnotation): Iterator[Output] = annotation match {
+      case ClauseAnnotation.InferredFrom(_, parents, info) => parents.iterator.map(_._2) ++ info.iterator
+      case ClauseAnnotation.CompressedRule(rules, underlying) => rules.iterator.map(_._2) ++ outputs(underlying)
+      case ClauseAnnotation.FromSystem(_, _, info) => info.iterator
+      case _ => Iterator.empty
+    }
+    proof.iterator.flatMap(step => outputs(step.annotation)).filter(_ != null).flatMap(_.referencedSymbols).toSet
+  }
+
   final def numbersInProof(p: Proof): Set[Term] = {
     p.flatMap(cl => cl.cl.lits.flatMap(l => l.left.numbers.distinct ++ l.right.numbers.distinct)).toSet
   }
+
+  /** Omit only definitions actually printed as proof formulas, not their dependencies. */
+  final def definedSymbolsInProof(proof: Proof)(implicit sig: Signature): Set[Signature.Key] =
+    proof.iterator.filter(step => step.role == Role_Definition && Clause.unit(step.cl)).flatMap { step =>
+      val literal = step.cl.lits.head
+      if (!literal.equational || !literal.polarity) None
+      else Term.Symbol.unapply(literal.left).filter(key =>
+        sig(key).hasDefn && literal.right == sig(key)._defn)
+    }.toSet
 
   final def axiomsInProof(p: Proof): Set[ClauseProxy] = {
     p.filter(_.role == Role_Axiom).toSet

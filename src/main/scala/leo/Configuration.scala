@@ -20,7 +20,7 @@ import leo.modules.input.CLParameterParser
  * @since 13.11.2014
  */
 object Configuration extends DefaultConfiguration {
-  private var configMap: Map[String, Seq[String]] = _
+  private var configMap: Map[String, Seq[String]] = scala.compiletime.uninitialized
 
   private val PARAM_THREADCOUNT = "n"
   private val PARAM_VERBOSITY = "v"
@@ -106,7 +106,7 @@ object Configuration extends DefaultConfiguration {
   //////////////////////////
   def isInit: Boolean = configMap != null
 
-  final val VERSION: String = "1.8.1"
+  final val VERSION: String = "1.8.2"
   final val LEODIR_NAME: String = "leo3"
   final lazy val LEODIR: Path = {
     val dir = Files.createTempDirectory(LEODIR_NAME)

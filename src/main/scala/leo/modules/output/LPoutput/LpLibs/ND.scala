@@ -22,6 +22,9 @@ object ND {
     // ND rules
     val lpLorelimS: SymRef  = SymRef.LP(QName.local("∨ₑ"))
     val lpLorIntro1S: SymRef  = SymRef.LP(QName.local("∨ᵢ₁"))
+    private[ND] val lpLorIntro2S: SymRef = SymRef.LP(QName.local("∨ᵢ₂"))
+    private[ND] val lpLorIntroMultiS: SymRef = SymRef.LP(QName.local("∨ᵢₙ"))
+    private[ND] val lpLorElimMultiS: SymRef = SymRef.LP(QName.local("∨ₑₙ"))
     val lpTopIntro: SymRef  = SymRef.LP(QName.local("⊤ᵢ"))
     // ...
 
@@ -61,6 +64,37 @@ object ND {
 
   object Inst {
     import  Terms._
+
+
+    /** Typed applications of the existing disjunction lemmas. The three blocks
+      * in introduceDisjunction are the prefix, the proved block, and the suffix;
+      * their order agrees with the list-based clause representation.
+      */
+    def excludedMiddle(proposition: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+      lpTermBuilder.app(LpTerm.Const[Level.Obj](Names.lpEmS), Seq(proposition))
+
+    def eliminateDisjunction(proof: LpTerm[Level.Obj],
+                              leftBranch: LpTerm[Level.Obj],
+                              rightBranch: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+      lpTermBuilder.app(LpTerm.Const[Level.Obj](Names.lpLorelimS), Seq(proof, leftBranch, rightBranch))
+
+    def introduceDisjunction(prefix: Seq[LpTerm[Level.Obj]],
+                              proved: Seq[LpTerm[Level.Obj]],
+                              suffix: Seq[LpTerm[Level.Obj]],
+                              proof: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+      lpTermBuilder.app(LpTerm.Const[Level.Obj](Names.lpLorIntroMultiS),
+        Seq(LpTerm.LpList(prefix), LpTerm.LpList(proved), LpTerm.LpList(suffix), proof))
+
+    def introduceRightDisjunct(proof: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+      lpTermBuilder.app(LpTerm.Const[Level.Obj](Names.lpLorIntro2S), Seq(proof))
+
+    def eliminateClauseLiteral(index: Int,
+                                clause: Seq[LpTerm[Level.Obj]],
+                                proof: LpTerm[Level.Obj],
+                                literalBranch: LpTerm[Level.Obj],
+                                remainingBranch: LpTerm[Level.Obj]): LpTerm[Level.Obj] =
+      lpTermBuilder.app(LpTerm.Const[Level.Obj](Names.lpLorElimMultiS),
+        Seq(LpTerm.LpInt[Level.Obj](index), LpTerm.LpList(clause), proof, literalBranch, remainingBranch))
 
     /*
     def lpWitness(ty : OlType): LpTerm[Level.Obj] = {

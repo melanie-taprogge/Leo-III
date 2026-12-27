@@ -53,7 +53,7 @@ object ToTHF {
   }
 
   /** One naming context per formula, shared by all recursive printer calls. */
-  private final class BinderNames(termVariableCount: Int, typeVariableCount: Int) {
+  private final class BinderNames(termVariableCount: Int, typeVariableCount: Int, val uniqueTermNames: Boolean = true) {
     private var nextTerm = termVariableCount
     private var nextType = typeVariableCount
     private var types = (0 until nextType).map(i => s"T${intToName(i)}").toList
@@ -71,6 +71,13 @@ object ToTHF {
     }
 
     def typeName(scope: Int): String = types(scope - 1)
+
+    def withTypeVariables[A](variables: Iterable[Int])(render: => A): A = {
+      val previous = types
+      val size = variables.foldLeft(types.size)(math.max)
+      types = types ++ typeBinders(size - types.size)
+      try render finally types = previous
+    }
 
     def withinTypes[A](binders: Seq[String])(render: => A): A = {
       val previous = types
@@ -92,7 +99,7 @@ object ToTHF {
       // Print out type declaration (needed in all cases)
       val tyDecl = s"thf(${escapeTPTPName(name)}, type, $symbolName: ${typeToTHF(constant._ty)(sig)})."
       // If its a definition, also print definition afterwards
-      if (constant.hasDefn && !typeOnly) s"${tyDecl}\n${definitionToTPTP(k)(sig)}"
+      if (constant.hasDefn && !typeOnly) s"${tyDecl}\n${definitionToTPTP(k)(using sig)}"
       else tyDecl
     } else {
       // Its a type constant
@@ -103,7 +110,7 @@ object ToTHF {
   }
 
   final def output(k: Signature.Key)(implicit sig: Signature): Output = new Output {
-    final def apply(): String = ToTHF(k)(sig)
+    final def apply(): String = ToTHF(k)(using sig)
   }
 
   final def definitionToTPTP(k: Signature.Key)(implicit sig: Signature): String = {
@@ -160,7 +167,7 @@ object ToTHF {
     while(keys2.hasNext){
       val k = keys2.next()
       if(sig(k).hasDefn){
-        sb.append(definitionToTPTP(k)(sig))
+        sb.append(definitionToTPTP(k)(using sig))
         sb.append("\n")
       }
     }
@@ -235,7 +242,7 @@ object ToTHF {
               case TermFront(t) =>
                 val newVars = t.looseBounds.map(k => (k, intToName(varmapSize + k - varmapMaxKey - 1)))
                 val varmap2 = varmap ++ newVars
-                val info = UniTermSubst(sourceIndex = i, rhs = UniTermByTerm(term = t, tyVarCount = tyVars.size, varmap = varmap2) )
+                val info = UniTermSubst(sourceIndex = i, rhs = UniTermByTerm(t))
                 addInfo = addInfo.copy(termSubsts = addInfo.termSubsts :+ info)
                 sb.append(s"bind(${varmap.apply(i)}, $$thf(${toTPTP0(t, tyVars.size, varmap2)(sig)}))")
               case BoundFront(j) =>
@@ -280,8 +287,18 @@ object ToTHF {
     }
     //(sb.toString(), addInfo)
 
+    val substitution = addInfo
     val toTPTPRes = new Output {
       override def apply(): String = sb.toString()
+      override lazy val referencedSymbols: Set[Signature.Key] = {
+        val termSymbols = substitution.termSubsts.iterator.collect {
+          case UniTermSubst(_, UniTermByTerm(term)) => term
+        }.flatMap(term => term.symbols.distinct ++ term.typeSymbols)
+        val typeSymbols = substitution.typeSubsts.iterator.collect {
+          case UniTypeSubst(_, UniTypeByType(ty)) => ty
+        }.flatMap(_.symbols)
+        (termSymbols ++ typeSymbols).toSet
+      }
     }
 
     (toTPTPRes, addInfo)
@@ -292,12 +309,17 @@ object ToTHF {
     * Rendering is deferred until Output.apply().
     */
   final def skolem(data: CoreCNF.SkolemData, binderPath: ClausePosition)(implicit sig: Signature): Output = new Output {
+    override lazy val referencedSymbols: Set[Signature.Key] = data match {
+      case CoreCNF.TermSkolemData(term, _, _) => term.symbols.distinct ++ term.typeSymbols
+      case CoreCNF.TypeSkolemData(ty, _) => ty.symbols
+    }
+
     override def apply(): String = {
       val parent = binderPath.cl
       require(binderPath.litIdx >= 0 && binderPath.litIdx < parent.lits.size, "Invalid Skolem binder literal index.")
       val literal = parent.lits(binderPath.litIdx)
       val term = if (binderPath.side == Literal.leftSide) literal.left else literal.right
-      implicit val names: BinderNames = new BinderNames(parent.implicitlyBound.size, parent.typeVars.size)
+      implicit val names: BinderNames = new BinderNames(parent.implicitlyBound.size, parent.typeVars.maxOption.getOrElse(0))
       val (_, parentVars) = clauseVarsToTPTP(parent.implicitlyBound, typeToTHF1(_)(sig))
 
       def selectedBinder(t: Term, bVars: Map[Int, String], tyVarCount: Int): String = data match {
@@ -308,11 +330,20 @@ object ToTHF {
             case _ => throw new IllegalArgumentException("Term Skolem binder path must identify a term quantifier.")
           }
           val binderName = names.termBinders(Seq(ty)).head._1
-          s"skolemize($binderName,$$thf(${toTPTP0(replacement, tyVarCount, bVars)(sig)}))"
-        case CoreCNF.TypeSkolemData(replacement, _) =>
+          // An early conjunction selection can drop variables which the already
+          // allocated Skolem function still takes as dependency parameters.
+          val extraVars = replacement.fv.toSeq.filterNot(v => bVars.contains(v._1)).sortBy(_._1)
+          val extraNames = names.termBinders(extraVars.map(_._2)).map(_._1)
+          val replacementVars = bVars ++ extraVars.map(_._1).zip(extraNames)
+          val rendered = names.withTypeVariables(replacement.tyFV) {
+            toTPTP0(replacement, tyVarCount, replacementVars)(sig)
+          }
+          s"skolemize($binderName,$$thf($rendered))"
+        case CoreCNF.TypeSkolemData(replacement, tyFvs) =>
           require(TyForall.unapply(t).nonEmpty, "Type Skolem binder path must identify a type quantifier.")
           val binderName = names.typeBinders(1).head
-          s"skolemize($binderName,$$thf(${typeToTHF1(replacement)(sig)}))"
+          val rendered = names.withTypeVariables(tyFvs) { typeToTHF1(replacement)(sig) }
+          s"skolemize($binderName,$$thf($rendered))"
       }
 
       // Render branches before the recorded path to advance the same counters as the parent printer.
@@ -381,7 +412,7 @@ object ToTHF {
   final def toTPTP(name: String, cl: Clause, role: Role, clauseAnnotation: ClauseAnnotation = null,
                   uniqueBinderNames: Boolean = false)(sig: Signature): String = {
     implicit val names: BinderNames =
-      if (uniqueBinderNames) new BinderNames(cl.implicitlyBound.size, cl.typeVars.size) else null
+      new BinderNames(cl.implicitlyBound.size, cl.typeVars.maxOption.getOrElse(0), uniqueBinderNames)
     val sb = new StringBuffer()
     val freeVarsExist = cl.implicitlyBound.nonEmpty || cl.typeVars.nonEmpty
     if (freeVarsExist) {
@@ -468,7 +499,8 @@ object ToTHF {
   }
 
   final private def toTPTP0(t: Term, tyVarCount: Int, bVars: Map[Int,String] = Map())(sig: Signature)
-                             (implicit names: BinderNames = null): String = {
+                             (implicit names: BinderNames =
+                               new BinderNames(bVars.size, math.max(tyVarCount, t.tyFV.maxOption.getOrElse(0)), false)): String = {
     t match {
       // Constant symbols that are (unapplied) connectives, they need to be ()'d
       case Symbol(id) if sig(id).isFixedSymbol =>
@@ -486,27 +518,26 @@ object ToTHF {
       // Unary connectives
       case Not(t2) => s"${sig(Not.key).name} (${toTPTP0(t2,tyVarCount, bVars)(sig)})"
       case Forall(_) => val (bVarTys, body) = collectForall(t)
-                        val newBVars = if (names == null) makeBVarList(bVarTys, bVars.size) else names.termBinders(bVarTys)
+                        val newBVars = if (names.uniqueTermNames) names.termBinders(bVarTys) else makeBVarList(bVarTys, bVars.size)
         body match {
           case Forall(_) | Exists(_) | Not(_) => s"${sig(Forall.key).name} [${newBVars.map({case (s,ty) => s"$s:${typeToTHF1(ty)(sig)}"}).mkString(",")}]: ${toTPTP0(body,tyVarCount, fusebVarListwithMap(newBVars, bVars))(sig)}"
           case _ => s"${sig(Forall.key).name} [${newBVars.map({case (s,ty) => s"$s:${typeToTHF1(ty)(sig)}"}).mkString(",")}]: (${toTPTP0(body,tyVarCount, fusebVarListwithMap(newBVars, bVars))(sig)})"
         }
 
       case Exists(_) => val (bVarTys, body) = collectExists(t)
-                        val newBVars = if (names == null) makeBVarList(bVarTys, bVars.size) else names.termBinders(bVarTys)
+                        val newBVars = if (names.uniqueTermNames) names.termBinders(bVarTys) else makeBVarList(bVarTys, bVars.size)
         body match {
           case Forall(_) | Exists(_) | Not(_) => s"${sig(Exists.key).name} [${newBVars.map({case (s,ty) => s"$s:${typeToTHF1(ty)(sig)}"}).mkString(",")}]: ${toTPTP0(body, tyVarCount, fusebVarListwithMap(newBVars,bVars))(sig)}"
           case _ => s"${sig(Exists.key).name} [${newBVars.map({case (s,ty) => s"$s:${typeToTHF1(ty)(sig)}"}).mkString(",")}]: (${toTPTP0(body, tyVarCount, fusebVarListwithMap(newBVars,bVars))(sig)})"
         }
       case TyForall(_) => val (tyAbsCount, body) = collectTyForall(t)
-        val typeBinders = if (names == null) (0 until tyAbsCount).map(i => s"T${intToName(i)}") else names.typeBinders(tyAbsCount)
-        val renderedBody = if (names == null) toTPTP0(body, tyVarCount+tyAbsCount, bVars)(sig)
-                           else names.withinTypes(typeBinders)(toTPTP0(body, tyVarCount+tyAbsCount, bVars)(sig))
+        val typeBinders = names.typeBinders(tyAbsCount)
+        val renderedBody = names.withinTypes(typeBinders)(toTPTP0(body, tyVarCount+tyAbsCount, bVars)(sig))
         s"! [${typeBinders.map(_ + s": $$tType").mkString(",")}]: ($renderedBody)"
       case Choice(_) | Epsilon(_) =>
         val selector: HOLUnaryConnective = if (Epsilon.unapply(t).isDefined) Epsilon else Choice
         val (bVarTys, body) = collectChoice(t, selector)
-        val newBVars = if (names == null) makeBVarList(bVarTys, bVars.size) else names.termBinders(bVarTys)
+        val newBVars = if (names.uniqueTermNames) names.termBinders(bVarTys) else makeBVarList(bVarTys, bVars.size)
         val binder = sig(selector.key).name
         body match {
           case Forall(_) | Exists(_) | Not(_) => s"$binder [${newBVars.map({case (s,ty) => s"$s:${typeToTHF1(ty)(sig)}"}).mkString(",")}]: ${toTPTP0(body, tyVarCount, fusebVarListwithMap(newBVars,bVars))(sig)}"
@@ -553,7 +584,7 @@ object ToTHF {
           case _ => s"(${toTPTP0(left,tyVarCount,bVars)(sig)}) ${sig(!===.key).name} (${toTPTP0(right,tyVarCount,bVars)(sig)})"
         }
       }
-      case t1 Impl t2 => s"(${toTPTP0(t1,tyVarCount, bVars)(sig)}) ${sig(Impl.key).name} (${toTPTP0(t2, tyVarCount,bVars)(sig)})"
+      case t1 `Impl` t2 => s"(${toTPTP0(t1,tyVarCount, bVars)(sig)}) ${sig(Impl.key).name} (${toTPTP0(t2, tyVarCount,bVars)(sig)})"
       case t1 <= t2  => s"(${toTPTP0(t1,tyVarCount, bVars)(sig)}) ${sig(<=.key).name} (${toTPTP0(t2, tyVarCount,bVars)(sig)})"
       case t1 <=> t2 => s"(${toTPTP0(t1,tyVarCount, bVars)(sig)}) ${sig(<=>.key).name} (${toTPTP0(t2, tyVarCount,bVars)(sig)})"
       case t1 ~& t2 => s"(${toTPTP0(t1,tyVarCount, bVars)(sig)}) ${sig(~&.key).name} (${toTPTP0(t2, tyVarCount,bVars)(sig)})"
@@ -563,19 +594,18 @@ object ToTHF {
       case _ :::> _ =>
         val t0 = t.etaContract
         // Keep source positions intact when a Skolem annotation replays this formula.
-        if (names == null && t != t0) toTPTP0(t0, tyVarCount, bVars)(sig)
+        if (!names.uniqueTermNames && t != t0) toTPTP0(t0, tyVarCount, bVars)(sig)
         else {
           val (bVarTys, body) = collectLambdas(t)
-          val newBVars = if (names == null) makeBVarList(bVarTys, bVars.size) else names.termBinders(bVarTys)
+          val newBVars = if (names.uniqueTermNames) names.termBinders(bVarTys) else makeBVarList(bVarTys, bVars.size)
           body match {
             case Forall(_) | Exists(_) | Not(_) => s"^ [${newBVars.map({case (s,ty) => s"$s:${typeToTHF1(ty)(sig)}"}).mkString(",")}]: ${toTPTP0(body, tyVarCount,fusebVarListwithMap(newBVars, bVars))(sig)}"
             case _ => s"^ [${newBVars.map({case (s,ty) => s"$s:${typeToTHF1(ty)(sig)}"}).mkString(",")}]: (${toTPTP0(body, tyVarCount,fusebVarListwithMap(newBVars, bVars))(sig)})"
           }
         }
       case TypeLambda(_) => val (tyAbsCount, body) = collectTyLambdas(0, t)
-        val typeBinders = if (names == null) (0 until tyAbsCount).map(i => s"T${intToName(i)}") else names.typeBinders(tyAbsCount)
-        val renderedBody = if (names == null) toTPTP0(body, tyVarCount+tyAbsCount,bVars)(sig)
-                           else names.withinTypes(typeBinders)(toTPTP0(body, tyVarCount+tyAbsCount,bVars)(sig))
+        val typeBinders = names.typeBinders(tyAbsCount)
+        val renderedBody = names.withinTypes(typeBinders)(toTPTP0(body, tyVarCount+tyAbsCount,bVars)(sig))
         s"^ [${typeBinders.map(_ + s": $$tType").mkString(",")}]: ($renderedBody)"
       case _@Symbol(id) ∙ args if leo.modules.input.InputProcessing.adHocPolymorphicArithmeticConstants.contains(id) =>
         val translatedF = sig(id).name
@@ -590,7 +620,7 @@ object ToTHF {
     }
   }
 
-  private[this] final def argToTPTP(arg: Either[Term, Type], tyVarCount: Int, bVars: Map[Int, String])(sig: Signature)
+  private final def argToTPTP(arg: Either[Term, Type], tyVarCount: Int, bVars: Map[Int, String])(sig: Signature)
                                     (implicit names: BinderNames = null): String = {
     arg match {
       case Left(termArg) => termArg match {
@@ -617,7 +647,10 @@ object ToTHF {
 
   final private def typeToTHF(ty: Type)(sig: Signature): String = ty match {
     case PolyType(_) => val (tyAbsCount, bodyTy) = collectForallTys(0, ty)
-      s"!> [${(1 to tyAbsCount).map(i => s"T${intToName(i - 1)}: $$tType").mkString(",")}]: ${typeToTHF1(bodyTy)(sig)}"
+      implicit val names: BinderNames = new BinderNames(0, 0)
+      val binders = names.typeBinders(tyAbsCount)
+      val body = names.withinTypes(binders)(typeToTHF1(bodyTy)(sig))
+      s"!> [${binders.map(_ + ": $tType").mkString(",")}]: $body"
     case _ => typeToTHF1(ty)(sig)
   }
   final private def typeToTHF1(ty: Type)(sig: Signature)(implicit names: BinderNames = null): String = ty match {

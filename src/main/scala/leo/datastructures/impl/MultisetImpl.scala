@@ -1,7 +1,6 @@
 package leo.datastructures.impl
 
 import leo.datastructures.Multiset
-import scala.collection.GenTraversable
 
 /**
   * Created by lex on 11/9/16.
@@ -77,7 +76,7 @@ class MultisetImpl[A](contents: Map[A, Int]) extends Multiset[A] {
     new Iterator[A] {
       val mapIterator: Iterator[A] = contents.keysIterator
       var curMult: Int = -1
-      var curElem: A = _
+      var curElem: A = scala.compiletime.uninitialized
 
       override def hasNext: Boolean = {
         if (curMult <= 0) {
@@ -113,7 +112,7 @@ object MultisetImpl {
     }
     new MultisetImpl(contents)
   }
-  def apply[A](coll: GenTraversable[A]): Multiset[A] = {
+  def apply[A](coll: Iterable[A]): Multiset[A] = {
     var contents: Map[A, Int] = Map()
     var curColl = coll
     while (curColl.nonEmpty) {

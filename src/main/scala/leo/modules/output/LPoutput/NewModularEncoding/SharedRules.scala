@@ -5,7 +5,6 @@ import leo.modules.output.LPoutput.LpLibs.EqRules.AsTerms.eqImp
 import leo.modules.output.LPoutput.LpLibs.EqRules.AsTerms.{lpSimp_eqBot, lpSimp_eqTop}
 import leo.modules.output.LPoutput.LpLibs.LeoTactics.EvalApp.removeBot
 import leo.modules.output.LPoutput.LpLibs.MetaTheorems.Inst.deleteBots
-import leo.modules.output.LPoutput.LpLibs.ND.Terms.eqSym
 import leo.modules.output.LPoutput.LpTacticUtil.PatternBuilder
 import leo.modules.output.LPoutput.NewLpDatastructures.LpProofScript.{Assume, Eval, Have, Refine, Rewrite, Side, Simplify, Try}
 import leo.modules.output.LPoutput.NewLpDatastructures.LpTerm.{Const, Obj}
@@ -15,13 +14,6 @@ import leo.modules.output.LPoutput.NewLpDatastructures.lpEncSig.depTyConStr
 
 
 object AssumeStep {
-  def extractVarNames(encChild: lpClauseInst): Seq[Name] = {
-    encChild.vars.map {
-      case Left(olVar) => olVar.name
-      case Right(_) => throw new Exception(s"Error in Lambdapi Encoding: Encountered unexpected TyVar, Poymorphism not yet encoded")
-    }
-  }
-
   def encAssumeStep(varNames: Seq[Name]): (Seq[LpProofScript]) = {
     if (varNames.nonEmpty) {
       (Seq(Assume(varNames)))
@@ -33,11 +25,8 @@ object AssumeStep {
     */
   def encClauseVariableIntroduction(encChild: lpClauseInst,
                                     useLetBasedIntroduction: Boolean,
-                                    sig: LpSig): Seq[LpProofScript] = {
-    val names = extractVarNames(encChild)
-    if (!useLetBasedIntroduction || names.isEmpty) encAssumeStep(names)
-    else encClauseVariableIntroduction(encChild.metaVars, encChild.term, useLetBasedIntroduction, sig)
-  }
+                                    sig: LpSig): Seq[LpProofScript] =
+    encClauseVariableIntroduction(encChild.metaVars, encChild.term, useLetBasedIntroduction, sig)
 
   /** Introduce only the supplied prefix, leaving remainingGoal (including any
     * pending object-level quantifiers) as the explicitly typed proof obligation.
@@ -86,6 +75,16 @@ object ProofTermUtil {
   def applyProofToVars(proof: LpTerm[Level.Obj], varNames: Seq[Name]): LpTerm[Level.Obj] = {
     if (varNames.isEmpty) proof
     else LpTerm.App(proof, varNames.map(varName => Arg.Explicit[Level.Obj](LpTerm.Var(varName, None))))
+  }
+
+  /** Apply explicit term and type arguments in the given binder order. */
+  def applyProofToBinders(proof: LpTerm[Level.Obj],
+                          binders: Seq[Either[LpTerm.Var[Level.Obj], OlMonoType.TyVar]]): LpTerm[Level.Obj] = {
+    if (binders.isEmpty) proof
+    else LpTerm.App(proof, binders.map {
+      case Left(variable) => Arg.Explicit[Level.Obj](LpTerm.Var(variable.name, None))
+      case Right(variable) => Arg.ExplicitTypeArg[Level.Obj](variable)
+    })
   }
 }
 
@@ -140,29 +139,6 @@ object EqualityProofSteps {
     )
 
     RewriteRuleEqualityProof(haveTransformStep, ProofTermUtil.proofName(stepName), rwRhs)
-  }
-
-  /**
-    * Prove the reverse of an equational rewrite-rule parent using equality
-    * symmetry. The returned RHS is the original right-hand side of the
-    * unflipped equality, i.e. the target used by the later rewrite simulation.
-    */
-  def proveFlippedEquality(stepName: Name,
-                           lhs: LpTerm[Level.Obj],
-                           rhs: LpTerm[Level.Obj],
-                           eqType: OlMonoType,
-                           sourceProof: LpTerm[Level.Obj]): RewriteRuleEqualityProof = {
-    val transformedRewriteEq = LogicConst.Eq(eqType, rhs, lhs)
-    val haveTransformStep = Have(
-      stepName,
-      Prf(transformedRewriteEq),
-      Seq(
-        Left(Rewrite(None, eqSym[Level.Meta])),
-        Left(Refine(Obj(sourceProof)))
-      )
-    )
-
-    RewriteRuleEqualityProof(haveTransformStep, ProofTermUtil.proofName(stepName), rhs)
   }
 
   /**

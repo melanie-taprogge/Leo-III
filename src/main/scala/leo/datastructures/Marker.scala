@@ -1,7 +1,6 @@
 package leo.datastructures
 
 import leo.datastructures.TPTP.AnnotatedFormula.FormulaType.FormulaType
-import leo.modules.HOLSignature.{LitFalse, LitTrue}
 import leo.modules.output.Output
 
 import scala.annotation.tailrec
@@ -167,7 +166,7 @@ object AnnotatedClause {
 
 abstract sealed class ClauseAnnotation extends Pretty {
   def fromRule: leo.modules.calculus.CalculusRule
-  def parents: Seq[_ <: ClauseProxy]
+  def parents: Seq[? <: ClauseProxy]
 }
 
 sealed trait QuantPolarity
@@ -181,6 +180,10 @@ final case class SkolemStep(sko: Signature.Key,
                              polarity: QuantPolarity,
                              position: Option[ClausePosition] = None // Eliminated quantifier in the immediate formula parent.
                            ) extends QuantStep
+/** Type replacement and dependencies in constructor-argument order. */
+final case class TypeSkolemStep(skolem: Type,
+                                tyFVs: Seq[Int],
+                                position: ClausePosition) extends QuantStep
 /** One generalization in its complete intermediate clause context.
   * position.cl is the clause immediately before the generalization; after is
   * its immediate result, before further clausification.
@@ -188,16 +191,56 @@ final case class SkolemStep(sko: Signature.Key,
 final case class GeneralizationOccurrence(position: ClausePosition,
                                            after: Clause)
 
+sealed trait GeneralizationStep extends QuantStep {
+  def occurrence: Option[GeneralizationOccurrence]
+  def withOccurrence(value: GeneralizationOccurrence): GeneralizationStep
+}
+
 final case class MoveQuantStep(corrChildVar: (Int, Type),
                                 polarity: QuantPolarity,
                                 // None means occurrence evidence has not been retained.
                                 occurrence: Option[GeneralizationOccurrence] = None
-                              ) extends QuantStep
+                              ) extends GeneralizationStep {
+  override def withOccurrence(value: GeneralizationOccurrence): MoveQuantStep =
+    copy(occurrence = Some(value))
+}
+
+/** A positive type universal opened at its allocated loose type-variable index.
+  * Retain the event even when the binder is vacuous and the index disappears.
+  */
+final case class MoveTypeQuantStep(corrChildTypeVar: Int,
+                                    occurrence: Option[GeneralizationOccurrence] = None
+                                  ) extends GeneralizationStep {
+  override def withOccurrence(value: GeneralizationOccurrence): MoveTypeQuantStep =
+    copy(occurrence = Some(value))
+}
+
 case class AddInfoCnf(renameHappend: Boolean = false,
                       addInfoQuants: Vector[QuantStep] = Vector.empty)
 
 case class AddInfoCnfConj(idxInConj: Int,
                       numOfClauses: Int)
+
+/** One producer pass preparing a clause for equality factoring. Keep the
+  * passes separate: type substitution and eta expansion can each reorder or
+  * normalize literals, and their transformations must be replayed in order.
+  */
+final case class EqFacPreparation(clause: Clause,
+                                   literalInfo: Seq[LiteralInfo])
+
+/** Reconstruction data for one ordered equality-factoring occurrence. Literal
+  * positions refer to replayParent, before factoring removes either literal.
+  */
+final case class AddInfoEqFac(otherLit: Literal,
+                              maxLit: Literal,
+                              uc1: Literal,
+                              uc2: Literal,
+                              otherLitIndex: Int,
+                              maxLitIndex: Int,
+                              origTypeSubst: Subst,
+                              replayParent: Clause,
+                              preparation: Vector[EqFacPreparation],
+                              wasSimplified: Boolean)
 
 case class AddInfoPara(withClause: Clause,
                        withIndex: Int,
@@ -208,7 +251,16 @@ case class AddInfoPara(withClause: Clause,
                        intoPosition: Position,
                        intoSubterm: Term,
                        preSimpClause: Clause,
-                       typeSubstNeeded: Boolean)
+                       // This flag belongs to the exceptional post-inference
+                       // branch, not the initial specialization of the premises.
+                       typeSubstNeeded: Boolean,
+                       // Source scopes are shared: the into parent has already
+                       // been renamed past the original with parent's variables.
+                       origTypeSubst: Subst,
+                       // Traces describe the single substitution pass ending at
+                       // withClause and intoClause, in their own literal order.
+                       withLiteralInfo: Seq[LiteralInfo],
+                       intoLiteralInfo: Seq[LiteralInfo])
 
 /** Exact occurrence changed by one application of a rewrite rule. */
 case class RewriteOccurrence(literalIndex: Int,
@@ -225,9 +277,7 @@ case class AddInfoRewrite(rewriteRuleParentId: Long,
                           occurrence: Option[RewriteOccurrence] = None)
 
 sealed trait UniTermRhs
-case class UniTermByTerm(term: Term,
-                         tyVarCount: Int,
-                         varmap: Map[Int, String]) extends UniTermRhs
+case class UniTermByTerm(term: Term) extends UniTermRhs
 case class UniTermByBoundVar(targetIndex: Int) extends UniTermRhs
 
 case class UniTermSubst(sourceIndex: Int, rhs: UniTermRhs)
@@ -331,8 +381,6 @@ case class LiteralTransformation(flippedLits: Seq[Int] = Seq.empty,
 
 
 case class FurtherInfo (val addInfoSimpRule: Option[String] = None,
-                        val rwUnderBinder: Boolean = false,
-                        unencodableCNF: Boolean = false,
                         cnfInfo: AddInfoCnf = AddInfoCnf(),
                         cnfConjInfo: Option[AddInfoCnfConj] = None,
                         // A false literal was deleted by comparing bodies beneath lambdas.
@@ -341,13 +389,11 @@ case class FurtherInfo (val addInfoSimpRule: Option[String] = None,
   var miniscopeTrace: Option[MiniscopeTrace] = None
   var edLitBeforeAfter: Seq[(Literal,Literal)] = Seq.empty
   var addInfoBoolExt: Set[(Literal,Seq[Literal])] = Set.empty
-  var addInfoSimp: Seq[(Seq[Int],Int)] = Seq.empty
-  // unification of types and simplification are represented as booleans for now, eventually I can replace this with information necessary to also encode these steps
-  var addInfoEqFac: (Literal,Literal,Literal,Literal,Boolean,Boolean) = (Literal.mkLit(LitTrue(),false),Literal.mkLit(LitTrue(),false),Literal.mkLit(LitTrue(),false),Literal.mkLit(LitTrue(),false),false,false)
+  /** None means that factoring reconstruction metadata was not recorded. */
+  var addInfoEqFac: Option[AddInfoEqFac] = None
   var para: Option[AddInfoPara] = None
   var addInfoDefExp:Option[Literal] = None
-  var addInfoUniRule: (String,(Literal,Literal)) = ("",(Literal(LitFalse(),false),Literal(LitFalse(),false))) // todo for now I am doing it this way but maybe if i do not need this for other rules as well it would be better to use tuples
-  //var addInfoUni: (Seq[(Int,Any,Int,Map[Int,String])],Seq[(Int,Any)]) = (Seq.empty,Seq.empty)
+  var preUniMode: String = ""
   var addInfoUni: AddInfoUni = AddInfoUni()
   var addInfoDetUni: AddInfoDetUni = AddInfoDetUni()
   var addInfoRw: Seq[AddInfoRewrite] = Seq.empty

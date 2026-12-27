@@ -67,8 +67,6 @@ trait Term extends Pretty with Prettier {
     * This may not terminate for recursively defined symbols. */
   def δ_expand_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): Term
 
-  def δ_expand_andTrack_upTo(symbs: Set[Signature.Key])(implicit sig: Signature): (Term, Seq[Signature.Key])
-
   //////////////////////////
   // Queries on terms
   //////////////////////////
@@ -87,9 +85,6 @@ trait Term extends Pretty with Prettier {
   /** Returns the free occurrences of type variables. */
   def tyFV: Set[Int]
 
-  /** true iff this term anywhere contains a binder (λ, ∀, ∃ or a bound‐variable) */
-  def hasBinder: Boolean
-
   def numbers: Multiset[Term]
   def feasibleOccurrences: Map[Term, Set[Position]]
   def headSymbol: Term
@@ -102,6 +97,8 @@ trait Term extends Pretty with Prettier {
 
   /** Multiset of all symbols contained within the term. */
   def symbols: Multiset[Signature.Key]
+  /** Type symbols occurring in subterm types, binder types and explicit type arguments. */
+  def typeSymbols: Set[Signature.Key]
   /** Multiset of all free variables contained within the term. */
   def vars: Multiset[Int]
   def headVars: Set[Int]
@@ -137,7 +134,7 @@ trait Term extends Pretty with Prettier {
   def typeClosure(subst: Subst): Term
 
   // Other operations
-  final def compareTo(that: Term)(implicit sig: Signature): CMP_Result = leo.Configuration.TERM_ORDERING.compare(this, that)(sig)
+  final def compareTo(that: Term)(implicit sig: Signature): CMP_Result = leo.Configuration.TERM_ORDERING.compare(this, that)(using sig)
   /** Return the β-nf of the term */
   def betaNormalize: Term
   /** Return the eta-long-nf of the term */
@@ -174,7 +171,7 @@ object Term extends TermBank {
   import impl.TermImpl
 
   // Factory method delegation
-  override final def mkAtom(id: Signature.Key)(implicit sig: Signature): Term = TermImpl.mkAtom(id)(sig)
+  override final def mkAtom(id: Signature.Key)(implicit sig: Signature): Term = TermImpl.mkAtom(id)(using sig)
   override final def mkAtom(id: Signature.Key, ty: Type): Term = TermImpl.mkAtom(id,ty)
   override final def mkBound(t: Type, scope: Int): Term = TermImpl.mkBound(t,scope)
   override final def mkInteger(n: BigInt): Term = TermImpl.mkInteger(n)
@@ -231,7 +228,7 @@ object Term extends TermBank {
    * }
    * }}}
    */
-  final object Bound { def unapply(t: Term): Option[(Type, Int)] = TermImpl.boundMatcher(t) }
+  object Bound { def unapply(t: Term): Option[(Type, Int)] = TermImpl.boundMatcher(t) }
 
   /**
    * Pattern for matching constant symbols in terms (i.e. symbols in signature). Usage:
@@ -242,11 +239,11 @@ object Term extends TermBank {
    * }
    * }}}
    */
-  final object Symbol { def unapply(t: Term): Option[Signature.Key] = TermImpl.symbolMatcher(t) }
+  object Symbol { def unapply(t: Term): Option[Signature.Key] = TermImpl.symbolMatcher(t) }
 
-  final object Integer { def unapply(t: Term): Option[Int0] = TermImpl.integerMatcher(t) }
-  final object Rational { def unapply(t: Term): Option[Rat] = TermImpl.rationalMatcher(t) }
-  final object Real { def unapply(t: Term): Option[Real] = TermImpl.realMatcher(t) }
+  object Integer { def unapply(t: Term): Option[Int0] = TermImpl.integerMatcher(t) }
+  object Rational { def unapply(t: Term): Option[Rat] = TermImpl.rationalMatcher(t) }
+  object Real { def unapply(t: Term): Option[Real] = TermImpl.realMatcher(t) }
 
   /**
    * Pattern for matching a general application (i.e. terms of form `(h ∙ S)`), where
@@ -260,7 +257,7 @@ object Term extends TermBank {
    * }
    * }}}
    */
-  final object ∙ { def unapply(t: Term): Option[(Term, Seq[Either[Term, Type]])] = TermImpl.appMatcher(t) }
+  object ∙ { def unapply(t: Term): Option[(Term, Seq[Either[Term, Type]])] = TermImpl.appMatcher(t) }
 
   /**
    * Pattern for matching a term application (i.e. terms of form `(h ∙ S)`), where
@@ -274,10 +271,10 @@ object Term extends TermBank {
    * }
    * }}}
    */
-  final object TermApp {
+  object TermApp {
     def unapply(t: Term): Option[(Term, Seq[Term])] = t match {
       case h ∙ sp => if (sp.forall(_.isLeft)) {
-                        Some(h, sp.map(_.left.get))
+                        Some(h, sp.map(_.swap.toOption.get))
                       } else None
       case _ => None
     }
@@ -295,10 +292,10 @@ object Term extends TermBank {
    * }
    * }}}
    */
-  final object TypeApp {
+   object TypeApp {
     def unapply(t: Term): Option[(Term, Seq[Type])] = t match {
       case h ∙ sp => if (sp.forall(_.isRight)) {
-        Some(h, sp.map(_.right.get))
+        Some(h, sp.map(_.toOption.get))
       } else None
       case _ => None
     }
@@ -314,7 +311,7 @@ object Term extends TermBank {
    * }
    * }}}
    */
-  final object :::> { def unapply(t: Term): Option[(Type,Term)] = TermImpl.termAbstrMatcher(t) }
+  object :::> { def unapply(t: Term): Option[(Type,Term)] = TermImpl.termAbstrMatcher(t) }
 
   /**
    * Pattern for matching (type) abstractions in terms (i.e. terms of form `/\(s)`). Usage:
@@ -325,5 +322,5 @@ object Term extends TermBank {
    * }
    * }}}
    */
-  final object TypeLambda { def unapply(t: Term): Option[Term] = TermImpl.typeAbstrMatcher(t) }
+  object TypeLambda { def unapply(t: Term): Option[Term] = TermImpl.typeAbstrMatcher(t) }
 }
